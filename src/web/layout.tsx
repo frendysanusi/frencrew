@@ -30,8 +30,8 @@ export function EmptyState({ section }: { section: Section }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">
       <Icon size={32} className="text-muted-foreground" aria-hidden />
-      <h1 className="text-lg font-semibold">{section.emptyTitle}</h1>
-      <p className="text-sm text-muted-foreground">{section.emptyText}</p>
+      <h1 className="text-lg font-semibold">{section.empty?.title}</h1>
+      <p className="text-sm text-muted-foreground">{section.empty?.text}</p>
     </div>
   );
 }

@@ -34,19 +34,20 @@ Browser ──HTTP + WebSocket──▶ frencrew server (Node, 127.0.0.1)
 - **Chat:** the server talks ACP over `docker exec -i`. Streamed updates become timeline items, which are saved in SQLite and pushed to the browser.
 - **Terminal:** `docker exec -it` runs tmux with `claude --resume` (with the thread's `--permission-mode`) or `codex resume`, streamed to xterm.js.
 - **Code in and out:** only through `git bundle` files. The host never runs git inside the sandbox's folder.
-- **Network, Open:** iptables rules set by the root entrypoint block the LAN and the host. The agent runs as a non-root user, so it can't change them.
+- **Network, Open:** a short-lived helper container joins the sandbox's network and sets iptables rules that block the LAN, the host and outside DNS. The sandbox itself runs as `agent` with every capability dropped, so it can't change them.
 - **Network, Offline:** the sandbox sits on an internal Docker network. Its only way out is a proxy that allows the provider's hostnames.
 
 ## Sandbox image
 - Built locally on first run, so it matches the machine's CPU (arm64 or amd64).
 - Contents: `node:24-bookworm-slim` plus git, tmux, iptables, ripgrep, and pinned versions of Claude Code, Codex and both ACP adapters (about 1.7 GB).
 - One `claude` binary serves chat and Terminal (`CLAUDE_CODE_EXECUTABLE`). Codex follows the version `codex-acp` pins.
-- Non-root user `agent`. Settings → "Update CLIs" rebuilds the image.
+- Non-root user `agent`, read-only root, 1 GiB memory, 2 CPUs.
+- Tagged by a hash of `sandbox/`. Changing a pin in a PR rebuilds it on the next start, and old tags are removed.
 
 ## Data
 - `~/.frencrew/frencrew.db`: tables projects, threads, events, automations.
 - `~/.frencrew/secrets`: free-provider keys (`chmod 600`).
-- Docker volumes: one workspace and one home per thread, plus one login volume each for Claude and Codex. A thread's home gets a copy of the login at start, and frencrew copies it back when it changes.
+- Docker volumes: one workspace and one home per thread, plus one login volume shared by Claude and Codex. A thread's home gets a copy of the login at start, and frencrew copies it back when it changes.
 
 ## Prerequisites
 - Node 24 and pnpm.

@@ -1,6 +1,12 @@
 import { createRootRoute, createRoute, createRouter, redirect } from '@tanstack/react-router';
+import type { JSX } from 'react';
 import { EmptyState, Layout } from './layout.tsx';
-import { SECTIONS } from './sections.ts';
+import { SECTIONS, type Section } from './sections.ts';
+import { SettingsPage } from './settings.tsx';
+
+const PAGES: Partial<Record<Section['path'], () => JSX.Element>> = {
+  '/settings': SettingsPage,
+};
 
 const rootRoute = createRootRoute({ component: Layout });
 
@@ -16,7 +22,7 @@ const sectionRoutes = SECTIONS.map((section) =>
   createRoute({
     getParentRoute: () => rootRoute,
     path: section.path,
-    component: () => <EmptyState section={section} />,
+    component: PAGES[section.path] ?? (() => <EmptyState section={section} />),
   }),
 );
 

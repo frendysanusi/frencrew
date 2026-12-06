@@ -8,15 +8,18 @@ import { Hono } from 'hono';
 import { ensureHome, guard, loadToken, login } from './auth.ts';
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
+import { createSandboxes } from './sandbox.ts';
+import { createSignIn, type SignIn, signInRoutes } from './signin.ts';
 import { attachWebSocket } from './ws.ts';
 
 const WEB_DIR = fileURLToPath(new URL('../../dist/web', import.meta.url));
 
-export function createApp(token: string, webDir: string | null) {
+export function createApp(token: string, webDir: string | null, signIn?: SignIn) {
   const app = new Hono();
   app.get('/api/login', login(token));
   app.use('*', guard(token));
   app.get('/api/health', (c) => c.json({ ok: true }));
+  if (signIn) app.route('/api/signin', signInRoutes(signIn));
   app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
   if (webDir) {
     app.use('/*', serveStatic({ root: webDir }));
@@ -29,7 +32,8 @@ export async function startServer(config: Config) {
   const home = ensureHome(config.home);
   const token = loadToken(home);
   const { sqlite } = openDb(home);
-  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null);
+  const sandboxes = createSandboxes(config.prefix);
+  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null, createSignIn(sandboxes, config.prefix));
 
   const server = await new Promise<Server>((resolve) => {
     const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>
