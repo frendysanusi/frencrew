@@ -1,0 +1,72 @@
+import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+
+const createdAt = () =>
+  integer('created_at', { mode: 'timestamp_ms' })
+    .notNull()
+    .$defaultFn(() => new Date());
+
+export const projects = sqliteTable('projects', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  path: text('path').notNull().unique(),
+  createdAt: createdAt(),
+});
+
+export const automations = sqliteTable('automations', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  message: text('message').notNull(),
+  space: text('space', { enum: ['projects', 'assistant'] }).notNull(),
+  projectId: text('project_id').references(() => projects.id),
+  model: text('model').notNull(),
+  // Days of the week as numbers, 0 = Sunday, e.g. "1,2,3,4,5".
+  days: text('days').notNull(),
+  // Local time on the host, "HH:MM".
+  time: text('time').notNull(),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  createdAt: createdAt(),
+});
+
+export const threads = sqliteTable('threads', {
+  id: text('id').primaryKey(),
+  space: text('space', { enum: ['projects', 'assistant'] }).notNull(),
+  projectId: text('project_id').references(() => projects.id),
+  automationId: text('automation_id').references(() => automations.id, { onDelete: 'set null' }),
+  title: text('title').notNull(),
+  model: text('model').notNull(),
+  harness: text('harness', { enum: ['claude', 'codex'] }).notNull(),
+  status: text('status', { enum: ['working', 'needs_you', 'done', 'failed'] })
+    .notNull()
+    .default('done'),
+  files: text('files', { enum: ['read_only', 'read_write'] })
+    .notNull()
+    .default('read_write'),
+  network: text('network', { enum: ['open', 'offline'] })
+    .notNull()
+    .default('open'),
+  approvals: text('approvals', { enum: ['ask', 'full'] })
+    .notNull()
+    .default('ask'),
+  // The CLI's own session id, used to resume.
+  sessionId: text('session_id'),
+  createdAt: createdAt(),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Append-only timeline log. `seq` only goes up within a thread.
+export const events = sqliteTable(
+  'events',
+  {
+    threadId: text('thread_id')
+      .notNull()
+      .references(() => threads.id, { onDelete: 'cascade' }),
+    seq: integer('seq').notNull(),
+    itemId: text('item_id').notNull(),
+    kind: text('kind').notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.threadId, t.seq] })],
+);
