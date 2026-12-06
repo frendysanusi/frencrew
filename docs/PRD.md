@@ -53,7 +53,7 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 9. Delete a thread together with its sandbox.
 
 **Approvals**
-10. **Ask first:** Allow, Always allow or Deny for each action. **Full access:** no prompts, but still inside the sandbox.
+10. **Ask first:** Allow, Always allow or Deny for each action. **Full access:** no prompts, but still inside the sandbox. Codex threads are Full access only, because Codex can't ask before actions inside the sandbox ([S3](SPIKES.md#s3-codex-approvals)).
 11. The agent's questions appear as answer cards.
 
 **Diff and Bring back**
@@ -69,7 +69,7 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 |---|---|---|
 | Files | Read-only · Read-write | Read-write |
 | Network | Open (LAN and host blocked) · Offline | Open |
-| Approvals | Ask first · Full access | Ask first |
+| Approvals | Ask first (Claude only) · Full access | Ask first (Claude), Full access (Codex) |
 
 Threads never see each other's files or sessions.
 
