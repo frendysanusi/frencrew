@@ -1,0 +1,76 @@
+# Spike results
+
+Throwaway checks of the risky parts, run 2026-12-06 on Linux (Docker 29.1.3, 8 CPUs, 9 GB RAM) with Claude Code 2.1.337, Codex 0.172.0, `@agentclientprotocol/claude-agent-acp` 0.115.0 and `@agentclientprotocol/codex-acp` 2.13.0. Every run used PR 2's hardening flags: read-only root, `--cap-drop ALL`, `no-new-privileges`, PID limit.
+
+| Spike | Question | Result | Fallback chosen |
+|---|---|---|---|
+| S1 | Claude via ACP in a container | **Pass** | — |
+| S2 | One login shared by many sandboxes | **Fallback** | Copy the login in at start, copy it back when it changes |
+| S3 | Codex approvals in a container | **Fail** | Codex threads run Full access only |
+| S4 | Free models through Codex | Deferred to before PR 12 | — |
+| S5 | Memory and cold start | **Pass** | Cap stays 3, memory limit 1 GB |
+| S6 | One `SKILL.md` for both CLIs | **Pass** | — |
+| S7 | Chat ⇄ Terminal handoff | **Pass** | — |
+| S8 | Network hosts and Offline mode | **Fallback** | Offline goes through a hostname-allowlist proxy |
+
+## S1: Claude via ACP
+- Streams token by token: about 46 chunks per answer, with the same text the CLI wrote, 10 of 10 runs.
+- In `default` mode, a write asks first (Allow once, Always, Reject). Allow runs it, and Reject blocks it.
+- `session/close`, then a new process and `session/resume`: the session remembers the earlier turns.
+- Overhead from CLI output to the host, through the adapter and `docker exec`, over 10 warm runs:
+
+| | median | p95 | max | budget |
+|---|---|---|---|---|
+| First token | 1 ms | 4 ms | 4 ms | 100 ms |
+| Per chunk (461) | 1 ms | 3 ms | 15 ms | 50 ms |
+
+- New sessions start in `auto` mode, so "Ask first" must set `default`.
+- The adapter sends the account's email and organization over ACP. Never log or store them.
+
+## S2: Sharing the login
+- Claude writes `.credentials.json` atomically (temp file + rename, no symlink following), and it reloads the file when its mtime changes. So a single shared file (bind mount or symlink) breaks or silently forks on the first refresh.
+- Sharing the whole config folder would share sessions between threads, which the PRD forbids.
+- Copy-in works: three sandboxes ran at once from copies of one login.
+- No refresh happened during the spike, since Claude reported a login expiry four weeks out.
+- **Chosen:** each sandbox gets a copy of the login at start. frencrew watches the copy's mtime (never its contents) and copies it back to the login volume when it changes. Every new start gets the newest login.
+- Watch: the first real refresh in daily use. If refresh tokens rotate, a long-running sandbox could still use a stale one; it then shows "sign in again".
+
+## S3: Codex approvals
+| Codex mode | Asks first? | Actions run? |
+|---|---|---|
+| `read-only`, `workspace-write`, `agent` | No | No: every command fails, because Codex's own sandbox (bubblewrap) can't create a user namespace in Docker |
+| full access | No, never | Yes, even when frencrew would answer Deny |
+
+- Codex 0.172 has only two approval policies: `on-request` (the model decides) and `never`. `untrusted` is gone.
+- Making bubblewrap work needs seccomp and AppArmor turned off for the sandbox, which guts the isolation. Rejected.
+- `codex app-server` directly is the same engine with the same policies, so it doesn't help.
+- **Decided (2026-12-06):** Codex threads run Full access only, still inside the sandbox, so the Files and Network settings still apply. "Ask first" is for Claude threads only.
+
+## S5: Memory and cold start
+| | container up | session ready | idle | peak (tool run) | terminal UI open |
+|---|---|---|---|---|---|
+| Claude | 0.35 s | 3.9 s | 229 MiB | 338 MiB | 317 MiB |
+| Codex | 0.7 s | 2.8 s | 152 MiB | 225 MiB | 222 MiB |
+
+- Three Claude sandboxes running tools at once: peaks of 336, 336 and 323 MiB. The host's free memory went from 4.98 GB to 4.17 GB.
+- The cap of 3 fits. A 1 GB memory limit per sandbox leaves three times the measured peak as headroom.
+- The image is 1.7 GB.
+
+## S6: Skills
+- One `SKILL.md` on a read-only `/skills` mount, symlinked into `~/.claude/skills/` and `~/.codex/skills/`.
+- Both CLIs list it as a command and answered with the code word that only the skill held. No copying needed.
+
+## S7: Chat ⇄ Terminal
+- Claude and Codex: an ACP turn, then the real terminal UI in tmux showed it and added a turn, then ACP `session/resume` saw that turn.
+- One `claude` binary serves both: `CLAUDE_CODE_EXECUTABLE=/usr/local/bin/claude`. Codex uses the version `codex-acp` pins.
+- Launch the terminal with the thread's settings: `claude --resume <id> --permission-mode default` for Ask first (the terminal UI also defaults to `auto`).
+- Codex: put `check_for_update_on_startup = false` at the top level of `config.toml`, or the terminal opens on an update prompt.
+- Claude asks "trust this folder?" once per workspace in the terminal UI.
+- Codex keeps a shared `codex app-server` daemon and allows one writer per session. The terminal must quit cleanly (`/quit`) before chat resumes; a killed terminal leaves the session locked until the daemon restarts.
+
+## S8: Network
+- Hosts used: `api.anthropic.com`, `mcp-proxy.anthropic.com`, `platform.claude.com` (token refresh) for Claude; `chatgpt.com`, `auth.openai.com` (token refresh) for Codex. Claude also sends telemetry to Datadog.
+- Anthropic's hosts sit in its own block (`160.79.104.0/21`). OpenAI's sit on shared Cloudflare addresses, so an IP allowlist for Codex would let in much of the web.
+- **Offline (chosen fallback):** the sandbox sits on an `--internal` Docker network, and its only way out is a proxy that allows those hostnames. Both CLIs worked through it, and other sites and direct connections were blocked. It needs no `NET_ADMIN`.
+- **Open:** iptables rules from the root entrypoint. Before them, the sandbox reached the host's SSH (via the gateway and the LAN address) and another container. After them, all three were blocked and the internet still worked. As `agent`, `iptables -F` fails.
+- DNS goes through `127.0.0.11` on a user-defined network.
