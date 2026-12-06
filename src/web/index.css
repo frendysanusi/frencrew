@@ -1,0 +1,27 @@
+@import "tailwindcss";
+
+/* Light by default; dark follows the system setting. */
+@theme {
+  --color-background: #ffffff;
+  --color-foreground: #1b1f24;
+  --color-muted: #f4f5f7;
+  --color-muted-foreground: #5b6470;
+  --color-border: #e1e4e8;
+  --color-accent: #2f6fde;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-background: #0f1216;
+    --color-foreground: #e6e9ed;
+    --color-muted: #171b21;
+    --color-muted-foreground: #9aa4af;
+    --color-border: #2a313a;
+    --color-accent: #6ea0ff;
+  }
+}
+
+body {
+  @apply bg-background text-foreground antialiased;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}

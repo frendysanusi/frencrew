@@ -1,0 +1,53 @@
+import { existsSync } from 'node:fs';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { Hono } from 'hono';
+import { ensureHome, guard, loadToken, login } from './auth.ts';
+import type { Config } from './config.ts';
+import { openDb } from './db.ts';
+import { attachWebSocket } from './ws.ts';
+
+const WEB_DIR = fileURLToPath(new URL('../../dist/web', import.meta.url));
+
+export function createApp(token: string, webDir: string | null) {
+  const app = new Hono();
+  app.get('/api/login', login(token));
+  app.use('*', guard(token));
+  app.get('/api/health', (c) => c.json({ ok: true }));
+  app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
+  if (webDir) {
+    app.use('/*', serveStatic({ root: webDir }));
+    app.get('*', serveStatic({ root: webDir, path: 'index.html' }));
+  }
+  return app;
+}
+
+export async function startServer(config: Config) {
+  const home = ensureHome(config.home);
+  const token = loadToken(home);
+  const { sqlite } = openDb(home);
+  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null);
+
+  const server = await new Promise<Server>((resolve) => {
+    const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>
+      resolve(s as Server),
+    );
+  });
+  const wss = attachWebSocket(server, token);
+  const { address, port } = server.address() as AddressInfo;
+
+  return {
+    address,
+    port,
+    token,
+    loginUrl: `http://127.0.0.1:${config.webPort ?? port}/api/login?token=${token}`,
+    async close() {
+      for (const client of wss.clients) client.terminate();
+      await new Promise((resolve) => server.close(resolve));
+      sqlite.close();
+    },
+  };
+}
