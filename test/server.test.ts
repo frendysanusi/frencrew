@@ -12,7 +12,7 @@ let running: Awaited<ReturnType<typeof startServer>>;
 
 beforeAll(async () => {
   home = join(mkdtempSync(join(tmpdir(), 'frencrew-test-')), 'home');
-  running = await startServer({ home, port: 0, webPort: null });
+  running = await startServer({ home, prefix: 'frencrew-test-server', port: 0, webPort: null });
 });
 
 afterAll(async () => {

@@ -13,9 +13,10 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    // Keep the browser's Host, so the server's Origin check matches it.
     proxy: {
-      '/api': `http://${server}`,
-      '/ws': { target: `ws://${server}`, ws: true },
+      '/api': { target: `http://${server}`, changeOrigin: false },
+      '/ws': { target: `ws://${server}`, ws: true, changeOrigin: false },
     },
   },
 });
