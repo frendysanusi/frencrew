@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Cli, SignInStart, SignInStatus } from '../shared/types.ts';
+import { api } from './client.ts';
 
 const CLIS: { cli: Cli; label: string }[] = [
   { cli: 'claude', label: 'Claude' },
@@ -8,19 +9,6 @@ const CLIS: { cli: Cli; label: string }[] = [
 
 const button =
   'rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50';
-
-async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (!res.ok)
-    throw new Error(
-      ((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? res.statusText,
-    );
-  return (res.status === 204 ? undefined : await res.json()) as T;
-}
 
 export function SettingsPage() {
   const [status, setStatus] = useState<SignInStatus | null>(null);

@@ -9,7 +9,7 @@ function reject(socket: Duplex, status: number) {
   socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\n\r\n`);
 }
 
-export function attachWebSocket(server: Server, token: string): WebSocketServer {
+export function attachWebSocket(server: Server, token: string) {
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     if (new URL(req.url ?? '/', 'http://local').pathname !== '/ws') return reject(socket, 404);
@@ -27,5 +27,9 @@ export function attachWebSocket(server: Server, token: string): WebSocketServer 
       ws.send(JSON.stringify(hello));
     });
   });
-  return wss;
+  const broadcast = (message: ServerMessage) => {
+    const data = JSON.stringify(message);
+    for (const client of wss.clients) if (client.readyState === client.OPEN) client.send(data);
+  };
+  return { wss, broadcast };
 }

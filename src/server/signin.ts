@@ -26,7 +26,7 @@ export function parseLogin(cli: Cli, output: string): SignInStart | null {
 
 type Session = { state: 'waiting' | 'done' | 'failed'; stdin: Writable };
 
-export function createSignIn(sb: Sandboxes, prefix: string) {
+export function createSignIn(sb: Sandboxes, prefix: string, onSignedIn: () => void = () => {}) {
   const sessions = new Map<Cli, Session>();
   const container = (name: string) => `${prefix}-${name}`;
   // Logins only change when a sign-in finishes, so the check is cached until then.
@@ -56,6 +56,7 @@ export function createSignIn(sb: Sandboxes, prefix: string) {
     login.exited.then(async (code) => {
       session.state = code === 0 ? 'done' : 'failed';
       logins = undefined;
+      if (code === 0) onSignedIn();
       // A cancelled session's container is already gone, and the name may belong to a newer one.
       if (current()) await sb.remove(name);
     });

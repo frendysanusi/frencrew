@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, type Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import Docker from 'dockerode';
 
@@ -9,7 +9,13 @@ const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
 const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
 const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh'];
 const IMAGE_REPO = 'frencrew-sandbox';
-const LOGIN_FILES = ['.claude.json', '.claude/.credentials.json', '.codex/auth.json'];
+const THREAD_LABEL = 'frencrew.thread';
+// `back`: credentials, which a sandbox may renew. `.claude.json` also holds a thread's own state.
+const LOGIN_FILES = [
+  { file: '.claude.json', back: false },
+  { file: '.claude/.credentials.json', back: true },
+  { file: '.codex/auth.json', back: true },
+];
 
 export type Sandboxes = ReturnType<typeof createSandboxes>;
 
@@ -78,14 +84,14 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     }
   }
 
-  async function create(name: string, volumes: { home: string; workspace?: string }) {
+  async function create(name: string, volumes: { home: string; workspace?: string }, thread = false) {
     await ensureNetwork();
     const binds = [`${volumes.home}:/home/agent`, `${SKILLS_DIR}:/skills:ro`];
     if (volumes.workspace) binds.push(`${volumes.workspace}:/workspace`);
     await docker.createContainer({
       name,
       Image: await ensureImage(),
-      Labels: labels,
+      Labels: thread ? { ...labels, [THREAD_LABEL]: 'true' } : labels,
       HostConfig: {
         Binds: binds,
         NetworkMode: network,
@@ -136,8 +142,26 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
       });
   }
 
-  // Starts a process as agent. Output is stdout and stderr together.
-  async function spawn(name: string, cmd: string[]) {
+  async function removeVolume(name: string) {
+    await docker
+      .getVolume(name)
+      .remove()
+      .catch((error) => {
+        if (error.statusCode !== 404) throw error;
+      });
+  }
+
+  // Thread sandboxes don't outlive the server: their sessions live in its memory.
+  async function removeThreadContainers() {
+    const found = await docker.listContainers({
+      all: true,
+      filters: { label: [`frencrew.prefix=${prefix}`, THREAD_LABEL] },
+    });
+    await Promise.all(found.map((c) => remove(c.Id)));
+  }
+
+  // Starts a process as agent. `output` is stdout and stderr together, unless `stderr` is given.
+  async function spawn(name: string, cmd: string[], stderr?: Writable) {
     const exec = await docker.getContainer(name).exec({
       Cmd: cmd,
       User: 'agent',
@@ -147,7 +171,7 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     });
     const stream = await exec.start({ hijack: true, stdin: true });
     const output = new PassThrough();
-    docker.modem.demuxStream(stream, output, output);
+    docker.modem.demuxStream(stream, output, stderr ?? output);
     const exited = new Promise<number>((resolve) =>
       stream.on('end', async () => {
         output.end();
@@ -165,23 +189,29 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     return { code, output };
   }
 
-  // Copies the login files into a home volume. The server never reads them.
-  async function copyLoginIn(home: string) {
-    const script = LOGIN_FILES.map(
-      (f) =>
-        `if [ -f "/login/${f}" ]; then mkdir -p "$(dirname "/home/agent/${f}")" && cp -p "/login/${f}" "/home/agent/${f}"; fi`,
-    ).join('\n');
+  // Newest wins, per file, between the login volume and a home volume. The CLIs renew their
+  // credentials in place and each renewal ends the old one, so a home's newer copy must get back.
+  // The server never reads the files. Returns true when the login volume was updated.
+  async function syncLogin(home: string) {
+    const script = LOGIN_FILES.map(({ file, back }) => {
+      const login = `/login/${file}`;
+      const mine = `/home/agent/${file}`;
+      const copyIn = `if [ -f "${login}" ] && { [ ! -f "${mine}" ] || [ "${login}" -nt "${mine}" ]; }; then mkdir -p "$(dirname "${mine}")" && cp -p "${login}" "${mine}" || exit 1`;
+      const copyBack = `elif [ -f "${login}" ] && [ "${mine}" -nt "${login}" ]; then cp -p "${mine}" "${login}.new" && mv "${login}.new" "${login}" && back=10 || exit 1`;
+      return `${copyIn}\n${back ? `${copyBack}\n` : ''}fi`;
+    }).join('\n');
     const status = await helper({
-      Entrypoint: ['sh', '-c', script],
+      Entrypoint: ['sh', '-c', `back=0\n${script}\nexit $back`],
       HostConfig: {
-        Binds: [`${loginVolume}:/login:ro`, `${home}:/home/agent`],
+        Binds: [`${loginVolume}:/login`, `${home}:/home/agent`],
         NetworkMode: 'none',
         ReadonlyRootfs: true,
         CapDrop: ['ALL'],
         SecurityOpt: ['no-new-privileges'],
       },
     });
-    if (status !== 0) throw new Error('copying the login failed');
+    if (status !== 0 && status !== 10) throw new Error('copying the login failed');
+    return status === 10;
   }
 
   return {
@@ -194,8 +224,10 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     create,
     start,
     remove,
+    removeVolume,
+    removeThreadContainers,
     spawn,
     exec,
-    copyLoginIn,
+    syncLogin,
   };
 }

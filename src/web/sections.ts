@@ -25,7 +25,6 @@ export const SECTIONS: Section[] = [
     path: '/assistant',
     label: 'Assistant',
     icon: MessageSquare,
-    empty: { title: 'No conversations yet', text: 'General tasks, without a repo.' },
   },
   {
     path: '/automations',

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../node_modules/streamdown/dist/*.js";
 
 /* Light by default; dark follows the system setting. */
 @theme {
@@ -8,6 +9,10 @@
   --color-muted-foreground: #5b6470;
   --color-border: #e1e4e8;
   --color-accent: #2f6fde;
+  /* Names the Markdown renderer's own classes expect. */
+  --color-sidebar: var(--color-muted);
+  --color-primary: var(--color-accent);
+  --color-primary-foreground: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -24,4 +29,11 @@
 body {
   @apply bg-background text-foreground antialiased;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* Wrapped lines of a list item line up with its text, not its bullet. */
+[data-streamdown="unordered-list"],
+[data-streamdown="ordered-list"] {
+  list-style-position: outside;
+  padding-left: 1.5rem;
 }
