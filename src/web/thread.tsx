@@ -1,5 +1,5 @@
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Check, LoaderCircle, Trash2, X } from 'lucide-react';
+import { Check, LoaderCircle, Square, Trash2, X } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Streamdown } from 'streamdown';
 import type { Thread, ThreadOptions, TimelineItem } from '../shared/types.ts';
@@ -11,6 +11,7 @@ const pre = 'max-h-80 overflow-auto whitespace-pre-wrap break-words rounded bg-m
 function Composer(props: {
   disabled?: boolean;
   autoFocus?: boolean;
+  sendLabel?: string;
   placeholder: string;
   onSend: (text: string) => Promise<void>;
   children?: ReactNode;
@@ -66,7 +67,7 @@ function Composer(props: {
           disabled={blocked}
           className="ml-auto rounded-md bg-accent px-3 py-1.5 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
         >
-          Send
+          {props.sendLabel ?? 'Send'}
         </button>
       </div>
     </form>
@@ -190,8 +191,17 @@ function Item({ item }: { item: TimelineItem }) {
   switch (item.kind) {
     case 'user':
       return (
-        <div className="mt-4 ml-auto max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-muted px-4 py-2.5 text-sm leading-relaxed first:mt-0">
-          {item.text}
+        <div className="mt-4 ml-auto flex max-w-[85%] flex-col items-end gap-1 first:mt-0">
+          <div
+            className={`max-w-full whitespace-pre-wrap wrap-anywhere rounded-2xl bg-muted px-4 py-2.5 text-sm leading-relaxed ${item.state ? 'opacity-60' : ''}`}
+          >
+            {item.text}
+          </div>
+          {item.state && (
+            <span className="text-xs text-muted-foreground">
+              {item.state === 'queued' ? 'Queued. Sent when Claude finishes.' : 'Not sent'}
+            </span>
+          )}
         </div>
       );
     case 'assistant':
@@ -209,6 +219,9 @@ function Item({ item }: { item: TimelineItem }) {
   }
 }
 
+// Queued messages are shown under the turn they are waiting for.
+const queued = (item: TimelineItem) => item.kind === 'user' && item.state === 'queued';
+
 export function ThreadPage() {
   const { threadId } = useParams({ strict: false }) as { threadId: string };
   const navigate = useNavigate();
@@ -220,11 +233,25 @@ export function ThreadPage() {
   // Follows the answer as it grows, unless the reader has scrolled up.
   const following = useRef(true);
   const working = thread?.status === 'working';
+  const [stopError, setStopError] = useState('');
 
   useEffect(() => {
     following.current = true;
     void loadThread(threadId);
   }, [threadId, loadThread]);
+  // Seeing a thread is what marks it read, so a hidden tab leaves it unread.
+  const unread = thread?.unread;
+  const seen = thread?.updatedAt;
+  useEffect(() => {
+    const read = () => {
+      if (unread && document.visibilityState === 'visible') {
+        api('POST', `/api/threads/${threadId}/read`, { at: seen }).catch(() => {});
+      }
+    };
+    read();
+    document.addEventListener('visibilitychange', read);
+    return () => document.removeEventListener('visibilitychange', read);
+  }, [threadId, unread, seen]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs whenever the timeline changes
   useEffect(() => {
     const el = scroller.current;
@@ -274,21 +301,43 @@ export function ThreadPage() {
         className="flex-1 overflow-auto [scrollbar-gutter:stable_both-edges]"
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6">
-          {items?.map((item) => (
-            <Item key={item.id} item={item} />
-          ))}
+          {items
+            ?.filter((item) => !queued(item))
+            .map((item) => (
+              <Item key={item.id} item={item} />
+            ))}
           {working && (
             <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
               <LoaderCircle size={14} className="animate-spin" aria-hidden />
-              Claude is working…
+              {thread?.waiting
+                ? 'Waiting for a free sandbox. Three others are working.'
+                : 'Claude is working…'}
+              <button
+                type="button"
+                onClick={() => {
+                  setStopError('');
+                  api('POST', `/api/threads/${threadId}/stop`).catch((error) =>
+                    setStopError(`Couldn't stop: ${(error as Error).message}`),
+                  );
+                }}
+                className="ml-2 flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-foreground hover:bg-muted"
+              >
+                <Square size={10} aria-hidden className="fill-current" />
+                Stop
+              </button>
+              {stopError && <span className="text-red-600">{stopError}</span>}
             </p>
           )}
+          {items?.filter(queued).map((item) => (
+            <Item key={item.id} item={item} />
+          ))}
         </div>
       </div>
       <div className="mx-auto w-full max-w-3xl px-6 pt-2 pb-5">
         <Composer
-          placeholder={working ? 'Claude is working…' : 'Reply'}
-          disabled={working || !items}
+          placeholder={working ? 'Add to the queue' : 'Reply'}
+          sendLabel={working ? 'Queue' : 'Send'}
+          disabled={!items}
           onSend={send}
         />
       </div>

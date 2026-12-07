@@ -23,6 +23,12 @@ const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const VALUE = /^[\w.[\]-]{1,64}$/;
 const MAX_MESSAGE = 100_000;
 const SIGN_IN = 'Sign in to Claude in Settings first.';
+const MAX_SANDBOXES = 3;
+const IDLE_MS = 10 * 60_000;
+const STOP_MS = 5_000;
+
+// Thrown inside a turn that Stop ended before or while it ran.
+class Stopped extends Error {}
 
 export class ThreadError extends Error {
   status: 400 | 404 | 409;
@@ -41,16 +47,9 @@ type Deps = {
   prefix: string;
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
+  idleMs?: number;
+  stopMs?: number;
 };
-
-const toThread = (row: Row): Thread => ({
-  id: row.id,
-  title: row.title,
-  model: row.model,
-  effort: row.effort,
-  status: row.status,
-  updatedAt: row.updatedAt.getTime(),
-});
 
 // Until approvals arrive, a thread runs with full access inside its sandbox.
 const allow = (request: PermissionRequest) =>
@@ -71,13 +70,31 @@ function choices(started: Record<string, unknown>, id: string): Choice[] {
   return (options ?? []).map(({ value, name, description }) => ({ value, name, description }));
 }
 
-export function createThreads({ db, sb, prefix, broadcast, claudeSignedIn }: Deps) {
+export function createThreads({
+  db,
+  sb,
+  prefix,
+  broadcast,
+  claudeSignedIn,
+  idleMs = IDLE_MS,
+  stopMs = STOP_MS,
+}: Deps) {
   const sessions = new Map<string, Live>();
   // Items of the running turn, per thread. They are saved when they complete.
   const turns = new Map<string, Turn>();
-  // One thing at a time per thread: a start, a turn or a delete.
+  // One thing at a time per thread, in order. This is also the queue of messages.
   const chains = new Map<string, Promise<void>>();
-  const busy = new Set<string>();
+  // Messages not finished yet, per thread: the running one plus the queued ones.
+  const pending = new Map<string, number>();
+  // Stop and a failed turn raise this, and queued messages from before it are not sent.
+  const generation = new Map<string, number>();
+  const failed = new Set<string>();
+  // Threads that hold one of the sandboxes, with the time they went idle.
+  const holders = new Map<string, number>();
+  const waiting = new Map<string, () => void>();
+  const idleTimers = new Map<string, NodeJS.Timeout>();
+  // Sandboxes being ended by Stop. The thread's next turn waits for that to finish.
+  const killing = new Map<string, Promise<void>>();
   const deleted = new Set<string>();
   let stopped = false;
   // Nothing more may be written for a thread that is gone, or once the server is closing.
@@ -99,6 +116,24 @@ export function createThreads({ db, sb, prefix, broadcast, claudeSignedIn }: Dep
     return row;
   }
 
+  const toThread = (row: Row): Thread => ({
+    id: row.id,
+    title: row.title,
+    model: row.model,
+    effort: row.effort,
+    status: row.status,
+    unread: row.unread,
+    waiting: waiting.has(row.id),
+    updatedAt: row.updatedAt.getTime(),
+  });
+  const busy = (id: string) => (pending.get(id) ?? 0) > 0;
+  const stopCount = (id: string) => generation.get(id) ?? 0;
+
+  function announce(id: string) {
+    const row = find(id);
+    if (row) broadcast({ type: 'thread', thread: toThread(row) });
+  }
+
   function update(id: string, values: Partial<Row>) {
     const row = db
       .update(threads)
@@ -107,6 +142,15 @@ export function createThreads({ db, sb, prefix, broadcast, claudeSignedIn }: Dep
       .returning()
       .get();
     if (row) broadcast({ type: 'thread', thread: toThread(row) });
+  }
+
+  // Runs `work` after everything already lined up for the thread.
+  function enqueue(id: string, work: () => Promise<void> | void) {
+    const chain = (chains.get(id) ?? Promise.resolve())
+      .then(work)
+      .catch((error) => console.error(`thread ${id}: ${(error as Error).message}`));
+    chains.set(id, chain);
+    return chain;
   }
 
   function save(threadId: string, item: TimelineItem) {
@@ -163,12 +207,24 @@ export function createThreads({ db, sb, prefix, broadcast, claudeSignedIn }: Dep
   }
 
   // Starts the thread's sandbox and opens its session, resuming the saved one if there is one.
-  async function open(row: Row): Promise<Live> {
+  async function open(row: Row, aborted: () => boolean): Promise<Live> {
+    await killing.get(row.id);
     const existing = sessions.get(row.id);
     if (existing) return existing;
+    await takeSlot(row.id, aborted);
+    try {
+      return await launch(row, aborted);
+    } catch (error) {
+      await retire(row.id).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function launch(row: Row, aborted: () => boolean): Promise<Live> {
     const { container, home, work } = names(row.id);
     const alive = () => {
       if (gone(row.id)) throw new Error('The thread was deleted.');
+      if (aborted()) throw new Stopped();
     };
     await sb.remove(container);
     const login = await syncLogin(home);
@@ -218,42 +274,160 @@ export function createThreads({ db, sb, prefix, broadcast, claudeSignedIn }: Dep
     return live;
   }
 
-  async function turn(id: string, text: string) {
+  // Frees the thread's sandbox: every way a sandbox ends goes through here.
+  // If Docker cannot remove it, it is still running and keeps its place among the three.
+  async function retire(id: string) {
+    const { container, home } = names(id);
+    clearTimeout(idleTimers.get(id));
+    idleTimers.delete(id);
+    await sb.remove(container);
+    sessions.delete(id);
+    // After the removal, so nothing in the sandbox can renew the login once it is copied back.
+    await syncLogin(home).catch(() => {});
+    holders.delete(id);
+    for (const wake of [...waiting.values()]) wake();
+  }
+
+  const retireIfIdle = (id: string) => (busy(id) || !holders.has(id) ? undefined : retire(id));
+
+  // At most MAX_SANDBOXES run. An idle one makes room, and if all are working the thread waits.
+  async function takeSlot(id: string, aborted: () => boolean) {
+    while (!holders.has(id) && holders.size >= MAX_SANDBOXES) {
+      if (gone(id) || aborted()) throw new Stopped();
+      const idle = [...holders].filter(([other]) => !busy(other)).sort((a, b) => a[1] - b[1])[0];
+      if (idle) {
+        await enqueue(idle[0], () => retireIfIdle(idle[0]));
+        if (holders.has(idle[0]) && !busy(idle[0])) {
+          throw new Error('Docker could not remove an idle sandbox to make room.');
+        }
+        continue;
+      }
+      await new Promise<void>((resolve) => {
+        waiting.set(id, resolve);
+        announce(id);
+      });
+      waiting.delete(id);
+      announce(id);
+    }
+    holders.set(id, Date.now());
+  }
+
+  async function turn(id: string, item: Extract<TimelineItem, { kind: 'user' }>, stops: number) {
+    const stoppedNow = () => stopCount(id) !== stops;
+    if (gone(id)) return;
+    if (stoppedNow()) {
+      add(id, { ...item, state: 'dropped' });
+      return settle(id);
+    }
+    // Saved again without the mark, which also moves it below the answer it waited for.
+    if (item.state) add(id, { id: item.id, kind: 'user', text: item.text });
+
     const current = newTurn();
     let failure: string | undefined;
     try {
       const row = find(id);
-      if (!row || gone(id)) return;
-      const live = await open(row);
+      if (!row) return;
+      const live = await open(row, stoppedNow);
       if (live.login !== loginVersion) live.login = await syncLogin(names(id).home);
+      if (stoppedNow()) throw new Stopped();
       turns.set(id, current);
-      await live.acp.call('session/prompt', { sessionId: live.sessionId, prompt: [{ type: 'text', text }] });
+      await live.acp.call('session/prompt', {
+        sessionId: live.sessionId,
+        prompt: [{ type: 'text', text: item.text }],
+      });
     } catch (error) {
-      failure =
-        error instanceof AcpError
-          ? `Claude returned an error (code ${error.code}).`
-          : `The sandbox stopped: ${(error as Error).message}`;
+      if (!stoppedNow()) {
+        failure =
+          error instanceof AcpError
+            ? `Claude returned an error (code ${error.code}).`
+            : `The sandbox stopped: ${(error as Error).message}`;
+      }
     } finally {
       turns.delete(id);
-      busy.delete(id);
     }
     if (gone(id)) return;
     apply(id, finish(current));
-    if (failure) add(id, { id: randomUUID(), kind: 'notice', text: failure, error: true });
-    update(id, { status: failure ? 'failed' : 'done' });
+    if (stoppedNow()) add(id, { id: randomUUID(), kind: 'notice', text: 'Stopped.' });
+    if (failure) {
+      add(id, { id: randomUUID(), kind: 'notice', text: failure, error: true });
+      // Whatever was queued behind a failed turn would most likely fail the same way.
+      failed.add(id);
+      generation.set(id, stops + 1);
+    }
+    settle(id);
     const live = sessions.get(id);
     if (live) live.login = await syncLogin(names(id).home).catch(() => live.login);
   }
 
-  // Marks the thread busy before anything is awaited, so a second message can't slip in.
+  // One message is finished. After the last one the thread rests, and its sandbox starts to idle.
+  function settle(id: string) {
+    const left = (pending.get(id) ?? 1) - 1;
+    pending.set(id, left);
+    if (left > 0) return;
+    pending.delete(id);
+    update(id, { status: failed.delete(id) ? 'failed' : 'done', unread: true });
+    if (!holders.has(id)) return;
+    holders.set(id, Date.now());
+    const timer = setTimeout(() => enqueue(id, () => retireIfIdle(id)), idleMs);
+    timer.unref();
+    idleTimers.set(id, timer);
+    // A thread waiting for a sandbox can now take this idle one's place.
+    for (const wake of [...waiting.values()]) wake();
+  }
+
+  // Counts the message before anything is awaited, so the order of messages is the order of calls.
   function run(id: string, text: string) {
-    busy.add(id);
-    update(id, { status: 'working' });
-    add(id, { id: randomUUID(), kind: 'user', text });
-    const chain = (chains.get(id) ?? Promise.resolve()).then(() =>
-      turn(id, text).catch((error) => console.error(`thread ${id}: ${(error as Error).message}`)),
-    );
-    chains.set(id, chain);
+    clearTimeout(idleTimers.get(id));
+    const queued = busy(id);
+    pending.set(id, (pending.get(id) ?? 0) + 1);
+    if (!queued) update(id, { status: 'working' });
+    const item: Extract<TimelineItem, { kind: 'user' }> = {
+      id: randomUUID(),
+      kind: 'user',
+      text,
+      ...(queued && { state: 'queued' }),
+    };
+    add(id, item);
+    const stops = stopCount(id);
+    enqueue(id, () => turn(id, item, stops));
+  }
+
+  // Ends the running turn and drops the queue. The session stays, so the next message continues it.
+  function stop(id: string) {
+    need(id);
+    if (!busy(id)) return;
+    generation.set(id, stopCount(id) + 1);
+    waiting.get(id)?.();
+    const running = turns.get(id);
+    const live = sessions.get(id);
+    // A sandbox that is still starting has no turn to cancel, so it is ended instead.
+    if (!live) return kill(id);
+    if (!running) return;
+    live.acp.notify('session/cancel', { sessionId: live.sessionId });
+    // If the agent doesn't end the turn by itself, ending its sandbox does.
+    setTimeout(() => {
+      if (turns.get(id) === running) kill(id);
+    }, stopMs).unref();
+  }
+
+  function kill(id: string) {
+    const done = sb
+      .remove(names(id).container)
+      .catch(() => {})
+      .then(() => {
+        sessions.delete(id);
+        if (killing.get(id) === done) killing.delete(id);
+      });
+    killing.set(id, done);
+  }
+
+  // `at` is the thread's `updatedAt` as the reader saw it: anything newer is still unread.
+  function markRead(id: string, at?: unknown) {
+    const row = need(id);
+    if (typeof at === 'number' && row.updatedAt.getTime() > at) return;
+    // Not through `update`: reading a thread is not a change to it.
+    db.update(threads).set({ unread: false }).where(eq(threads.id, id)).run();
+    announce(id);
   }
 
   const message = (text: unknown) => {
@@ -280,6 +454,7 @@ export function createThreads({ db, sb, prefix, broadcast, claudeSignedIn }: Dep
         effort: effort && effort !== 'default' ? effort : null,
         harness: 'claude',
         approvals: 'full',
+        status: 'working',
       })
       .returning()
       .get();
@@ -291,9 +466,7 @@ export function createThreads({ db, sb, prefix, broadcast, claudeSignedIn }: Dep
   function send(id: string, text: unknown) {
     need(id);
     const body = message(text);
-    if (busy.has(id) || deleted.has(id)) {
-      throw new ThreadError(409, 'Claude is still working on the last message.');
-    }
+    if (deleted.has(id)) throw new ThreadError(404, 'No such thread.');
     run(id, body);
   }
 
@@ -303,28 +476,36 @@ export function createThreads({ db, sb, prefix, broadcast, claudeSignedIn }: Dep
     deleted.add(id);
     try {
       sessions.delete(id);
+      waiting.get(id)?.();
       // Removing the sandbox ends a running turn, so the wait below is short.
       await sb.remove(container);
       await chains.get(id);
-      await sb.remove(container);
-      // The turn that was cut short may have renewed the login in this home.
-      await syncLogin(home).catch(() => {});
+      await retire(id);
       await sb.removeVolume(home);
       await sb.removeVolume(work);
       db.delete(threads).where(eq(threads.id, id)).run();
-      chains.delete(id);
+      for (const map of [chains, pending, generation]) map.delete(id);
+      failed.delete(id);
       broadcast({ type: 'thread_deleted', threadId: id });
     } finally {
       deleted.delete(id);
     }
   }
 
-  function get(id: string): ThreadDetail {
-    const row = need(id);
+  // An item's place is its first row and its content the last. A message that waited in the
+  // queue is the exception: it belongs where it was finally sent.
+  function saved(id: string) {
     const items = new Map<string, TimelineItem>();
     for (const event of db.select().from(events).where(eq(events.threadId, id)).orderBy(events.seq).all()) {
+      if (event.kind === 'user') items.delete(event.itemId);
       items.set(event.itemId, event.data as TimelineItem);
     }
+    return items;
+  }
+
+  function get(id: string): ThreadDetail {
+    const row = need(id);
+    const items = saved(id);
     for (const item of turns.get(id)?.open.values() ?? []) items.set(item.id, item);
     return { thread: toThread(row), items: [...items.values()] };
   }
@@ -375,17 +556,45 @@ export function createThreads({ db, sb, prefix, broadcast, claudeSignedIn }: Dep
 
   // Sessions live in this process, so sandboxes and turns from an earlier run are over.
   function start() {
-    db.update(threads).set({ status: 'failed' }).where(eq(threads.status, 'working')).run();
+    for (const { id } of db.select().from(threads).where(eq(threads.status, 'working')).all()) {
+      for (const item of saved(id).values()) {
+        if (item.kind === 'user' && item.state === 'queued') save(id, { ...item, state: 'dropped' });
+        if (item.kind === 'tool' && item.status !== 'completed') save(id, { ...item, status: 'failed' });
+      }
+      save(id, {
+        id: randomUUID(),
+        kind: 'notice',
+        text: 'frencrew restarted during this turn.',
+        error: true,
+      });
+      db.update(threads).set({ status: 'failed', unread: true }).where(eq(threads.id, id)).run();
+    }
     sb.removeThreadContainers().catch(() => {});
   }
 
   async function close() {
     stopped = true;
     sessions.clear();
+    for (const timer of idleTimers.values()) clearTimeout(timer);
+    for (const wake of [...waiting.values()]) wake();
     await sb.removeThreadContainers().catch(() => {});
+    // A login renewed in a sandbox that just went must not be lost with it.
+    for (const id of holders.keys()) await syncLogin(names(id).home).catch(() => {});
   }
 
-  return { options: getOptions, list, get, create, send, remove, loginChanged, start, close };
+  return {
+    options: getOptions,
+    list,
+    get,
+    create,
+    send,
+    stop,
+    markRead,
+    remove,
+    loginChanged,
+    start,
+    close,
+  };
 }
 
 export type Threads = ReturnType<typeof createThreads>;
@@ -404,6 +613,14 @@ export function threadRoutes(t: Threads) {
     .post('/:id/messages', async (c) => {
       t.send(c.req.param('id'), (await c.req.json().catch(() => ({}))).text);
       return c.body(null, 202);
+    })
+    .post('/:id/stop', (c) => {
+      t.stop(c.req.param('id'));
+      return c.body(null, 202);
+    })
+    .post('/:id/read', async (c) => {
+      t.markRead(c.req.param('id'), (await c.req.json().catch(() => ({}))).at);
+      return c.body(null, 204);
     })
     .delete('/:id', async (c) => {
       await t.remove(c.req.param('id'));

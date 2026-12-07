@@ -107,7 +107,7 @@ Threads never see each other's files or sessions.
 
 **Sandbox**
 - Every AI call runs in a sandbox. There is no "run on host" option: it wouldn't save memory and it would break isolation.
-- One container per thread. It stops after 10 minutes idle. At most 3 run at once, and the rest wait in a queue.
+- One container per thread. It stops after 10 minutes idle. At most 3 run at once: a new one takes the place of an idle one, and waits only when all 3 are working.
 - Only these are mounted: the thread's workspace, the thread's CLI session data, the CLI login file and the skills (read-only). Never your home folder, `~/.ssh`, the Docker socket or other workspaces.
 - Runs as a non-root user with CPU and memory limits.
 
@@ -118,7 +118,7 @@ Threads never see each other's files or sessions.
 
 **Performance (same as the bare CLI)**
 - First token: at most 100 ms slower. Streaming: at most 50 ms extra delay. Tool execution: at most 5% slower. Terminal keystrokes: at most 20 ms delay.
-- The CLI stays alive between messages. A sandbox starts when you open a thread.
+- The CLI stays alive between messages. A sandbox starts when you send a message.
 
 **Other**
 - The server listens only on `127.0.0.1`, and every request needs a local token.

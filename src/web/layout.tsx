@@ -1,5 +1,6 @@
 import { Link, Outlet } from '@tanstack/react-router';
 import { Fragment, useEffect } from 'react';
+import type { Thread } from '../shared/types.ts';
 import { connect, useStore } from './client.ts';
 import { SECTIONS, type Section } from './sections.ts';
 
@@ -32,14 +33,10 @@ export function Layout() {
                     className="flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-background hover:text-foreground"
                     activeProps={{ className: 'bg-background !text-foreground' }}
                   >
-                    <span className="truncate">{thread.title}</span>
-                    {thread.status === 'working' && (
-                      <span
-                        role="img"
-                        aria-label="Working"
-                        className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent"
-                      />
-                    )}
+                    <span className={`truncate ${thread.unread ? 'font-semibold text-foreground' : ''}`}>
+                      {thread.title}
+                    </span>
+                    <StatusDot thread={thread} />
                   </Link>
                 ))}
               </div>
@@ -51,6 +48,25 @@ export function Layout() {
         <Outlet />
       </main>
     </div>
+  );
+}
+
+// Working pulses, Failed and Needs you keep their colour, and a plain dot means unread.
+function StatusDot({ thread }: { thread: Thread }) {
+  const [label, color] =
+    thread.status === 'working'
+      ? ['Working', 'animate-pulse bg-accent']
+      : thread.status === 'failed'
+        ? ['Failed', 'bg-red-500']
+        : thread.status === 'needs_you'
+          ? ['Needs you', 'bg-amber-500']
+          : thread.unread
+            ? ['Unread', 'bg-accent']
+            : ['', ''];
+  if (!label) return null;
+  const name = thread.unread && label !== 'Unread' ? `${label}, unread` : label;
+  return (
+    <span role="img" aria-label={name} title={name} className={`size-1.5 shrink-0 rounded-full ${color}`} />
   );
 }
 

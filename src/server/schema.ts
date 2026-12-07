@@ -49,6 +49,8 @@ export const threads = sqliteTable('threads', {
   approvals: text('approvals', { enum: ['ask', 'full'] })
     .notNull()
     .default('ask'),
+  // Changed since it was last opened.
+  unread: integer('unread', { mode: 'boolean' }).notNull().default(false),
   // The CLI's own session id, used to resume.
   sessionId: text('session_id'),
   createdAt: createdAt(),

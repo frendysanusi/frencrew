@@ -1,0 +1,1 @@
+ALTER TABLE `threads` ADD `unread` integer DEFAULT false NOT NULL;

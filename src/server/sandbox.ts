@@ -175,7 +175,8 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     const exited = new Promise<number>((resolve) =>
       stream.on('end', async () => {
         output.end();
-        resolve((await exec.inspect()).ExitCode ?? -1);
+        // The container may be gone by now, which is an exit too.
+        resolve((await exec.inspect().catch(() => null))?.ExitCode ?? -1);
       }),
     );
     return { stdin: stream, output, exited };
