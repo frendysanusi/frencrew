@@ -99,7 +99,9 @@ export const useStore = create<Store>((set, get) => ({
       if (!items) return;
       let next: TimelineItem[];
       if (message.type === 'item') {
-        next = upsert(items, message.item);
+        const { item } = message;
+        // A message that waited in the queue moves below the answer it waited for.
+        next = item.kind === 'user' ? [...items.filter((i) => i.id !== item.id), item] : upsert(items, item);
       } else {
         const item = items.find((i) => i.id === message.itemId);
         // A repeat is ignored. A gap means we missed something, so read the thread again.

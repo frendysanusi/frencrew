@@ -91,5 +91,10 @@ export function connectAcp(
     });
   }
 
-  return { call, closed };
+  // For messages the agent doesn't answer, such as `session/cancel`.
+  function notify(method: string, params: object) {
+    if (!stopped) send({ method, params });
+  }
+
+  return { call, notify, closed };
 }

@@ -24,11 +24,15 @@ export type Thread = {
   model: string;
   effort: string | null;
   status: 'working' | 'needs_you' | 'done' | 'failed';
+  unread: boolean;
+  // Its turn can't start until one of the sandboxes is free.
+  waiting: boolean;
   updatedAt: number;
 };
 
 export type TimelineItem =
-  | { id: string; kind: 'user'; text: string }
+  // `queued`: waits for the running turn. `dropped`: was queued and never sent.
+  | { id: string; kind: 'user'; text: string; state?: 'queued' | 'dropped' }
   | { id: string; kind: 'assistant'; text: string }
   | {
       id: string;

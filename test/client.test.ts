@@ -8,6 +8,8 @@ const thread = (id: string): Thread => ({
   model: 'haiku',
   effort: null,
   status: 'done',
+  unread: false,
+  waiting: false,
   updatedAt: 1,
 });
 
@@ -40,6 +42,22 @@ describe('store', () => {
     await loading;
     expect(useStore.getState().timelines.a).toBeNull();
     expect(useStore.getState().threads).toEqual([]);
+  });
+
+  it('moves a queued message below the answer once it is sent', () => {
+    useStore.setState({
+      timelines: {
+        a: [
+          { id: 'u1', kind: 'user', text: 'first' },
+          { id: 'u2', kind: 'user', text: 'second', state: 'queued' },
+          { id: 'm1', kind: 'assistant', text: 'answer' },
+        ],
+      },
+    });
+    useStore
+      .getState()
+      .receive({ type: 'item', threadId: 'a', item: { id: 'u2', kind: 'user', text: 'second' } });
+    expect(useStore.getState().timelines.a?.map((i) => i.id)).toEqual(['u1', 'm1', 'u2']);
   });
 
   it('does not lose a thread created while the list was loading', async () => {
