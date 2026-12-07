@@ -5,21 +5,24 @@ import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
+import type { ServerMessage } from '../shared/types.ts';
 import { ensureHome, guard, loadToken, login } from './auth.ts';
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
 import { createSandboxes } from './sandbox.ts';
 import { createSignIn, type SignIn, signInRoutes } from './signin.ts';
+import { createThreads, type Threads, threadRoutes } from './threads.ts';
 import { attachWebSocket } from './ws.ts';
 
 const WEB_DIR = fileURLToPath(new URL('../../dist/web', import.meta.url));
 
-export function createApp(token: string, webDir: string | null, signIn?: SignIn) {
+export function createApp(token: string, webDir: string | null, signIn?: SignIn, threads?: Threads) {
   const app = new Hono();
   app.get('/api/login', login(token));
   app.use('*', guard(token));
   app.get('/api/health', (c) => c.json({ ok: true }));
   if (signIn) app.route('/api/signin', signInRoutes(signIn));
+  if (threads) app.route('/api/threads', threadRoutes(threads));
   app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
   if (webDir) {
     app.use('/*', serveStatic({ root: webDir }));
@@ -28,19 +31,34 @@ export function createApp(token: string, webDir: string | null, signIn?: SignIn)
   return app;
 }
 
-export async function startServer(config: Config) {
+export async function startServer(config: Config, sandboxes = createSandboxes(config.prefix)) {
   const home = ensureHome(config.home);
   const token = loadToken(home);
-  const { sqlite } = openDb(home);
-  const sandboxes = createSandboxes(config.prefix);
-  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null, createSignIn(sandboxes, config.prefix));
+  const { db, sqlite } = openDb(home);
+  const signIn = createSignIn(sandboxes, config.prefix, () => threads.loginChanged());
+  // The WebSocket server exists only once the HTTP server listens.
+  let broadcast: (message: ServerMessage) => void = () => {};
+  const threads = createThreads({
+    db,
+    sb: sandboxes,
+    prefix: config.prefix,
+    broadcast: (message) => broadcast(message),
+    // Until the image is ready, the status reports every CLI as signed out.
+    claudeSignedIn: async () => {
+      await sandboxes.ensureImage();
+      return (await signIn.status()).claude;
+    },
+  });
+  threads.start();
+  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null, signIn, threads);
 
   const server = await new Promise<Server>((resolve) => {
     const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>
       resolve(s as Server),
     );
   });
-  const wss = attachWebSocket(server, token);
+  const { wss, broadcast: send } = attachWebSocket(server, token);
+  broadcast = send;
   const { address, port } = server.address() as AddressInfo;
 
   return {
@@ -49,6 +67,7 @@ export async function startServer(config: Config) {
     token,
     loginUrl: `http://127.0.0.1:${config.webPort ?? port}/api/login?token=${token}`,
     async close() {
+      await threads.close();
       for (const client of wss.clients) client.terminate();
       await new Promise((resolve) => server.close(resolve));
       sqlite.close();

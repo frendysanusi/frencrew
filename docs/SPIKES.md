@@ -32,6 +32,7 @@ Throwaway checks of the risky parts, run 2026-12-06 on Linux (Docker 29.1.3, 8 C
 - Sharing the whole config folder would share sessions between threads, which the PRD forbids.
 - Copy-in works: three sandboxes ran at once from copies of one login.
 - No refresh happened during the spike, since Claude reported a login expiry four weeks out.
+- Seen on 2026-12-07: a sandbox renewed the login within a day, and the renewal ended the old one. A copy that is thrown away without being copied back leaves every other copy unable to sign in. So the copy-back runs after each turn and before a throwaway sandbox is removed.
 - **Chosen:** each sandbox gets a copy of the login at start. frencrew watches the copy's mtime (never its contents) and copies it back to the login volume when it changes. Every new start gets the newest login.
 - Watch: the first real refresh in daily use. If refresh tokens rotate, a long-running sandbox could still use a stale one; it then shows "sign in again".
 

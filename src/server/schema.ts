@@ -34,6 +34,8 @@ export const threads = sqliteTable('threads', {
   automationId: text('automation_id').references(() => automations.id, { onDelete: 'set null' }),
   title: text('title').notNull(),
   model: text('model').notNull(),
+  // Reasoning level, as the CLI names it. Null means the CLI's default.
+  effort: text('effort'),
   harness: text('harness', { enum: ['claude', 'codex'] }).notNull(),
   status: text('status', { enum: ['working', 'needs_you', 'done', 'failed'] })
     .notNull()

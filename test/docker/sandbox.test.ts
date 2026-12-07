@@ -70,7 +70,7 @@ afterAll(async () => {
   for (const c of await docker.listContainers({ all: true, filters: { name: [PREFIX] } })) {
     await docker.getContainer(c.Id).remove({ force: true });
   }
-  for (const v of [HOME, `${PREFIX}-home2`, sb.loginVolume])
+  for (const v of [HOME, `${PREFIX}-home2`, `${PREFIX}-home3`, sb.loginVolume])
     await docker
       .getVolume(v)
       .remove()
@@ -133,21 +133,38 @@ describe('Open network mode', () => {
   });
 });
 
-describe('login copy', () => {
-  it('copies the login files into a new home', async () => {
-    const seed = ['.claude.json', '.claude/.credentials.json', '.codex/auth.json']
-      .map((f) => `mkdir -p "$(dirname /home/agent/${f})" && echo test > /home/agent/${f}`)
+describe('login sync', () => {
+  const home = `${PREFIX}-home2`;
+  const files = '/home/agent/.claude.json /home/agent/.claude/.credentials.json /home/agent/.codex/auth.json';
+  const inVolume = (volume: string, script: string) =>
+    run(['sh', '-c', script], { Binds: [`${volume}:/home/agent`], NetworkMode: 'none' });
+
+  it('copies the login into a new home, and a renewed credential back', async () => {
+    const seed = files
+      .split(' ')
+      .map((f) => `mkdir -p "$(dirname ${f})" && echo first > ${f} && touch -d 2026-01-01 ${f}`)
       .join(' && ');
-    await run(['sh', '-c', seed], { Binds: [`${sb.loginVolume}:/home/agent`], NetworkMode: 'none' });
-    await sb.copyLoginIn(`${PREFIX}-home2`);
-    const text = await run(
-      [
-        'sh',
-        '-c',
-        'ls -1 /home/agent/.claude.json /home/agent/.claude/.credentials.json /home/agent/.codex/auth.json',
-      ],
-      { Binds: [`${PREFIX}-home2:/home/agent`], NetworkMode: 'none' },
+    await inVolume(sb.loginVolume, seed);
+    expect(await sb.syncLogin(home)).toBe(false);
+    expect((await inVolume(home, `cat ${files}`)).split(/\r?\n/)).toEqual(['first', 'first', 'first']);
+
+    // A sandbox renews its credential and changes its own state file.
+    await inVolume(
+      home,
+      'echo renewed > /home/agent/.claude/.credentials.json && echo mine > /home/agent/.claude.json',
     );
-    expect(text.split(/\r?\n/)).toHaveLength(3);
-  });
+    expect(await sb.syncLogin(home)).toBe(true);
+    expect((await inVolume(sb.loginVolume, `cat ${files}`)).split(/\r?\n/)).toEqual([
+      'first',
+      'renewed',
+      'first',
+    ]);
+    expect(await sb.syncLogin(home)).toBe(false);
+
+    // Another sandbox's stale home picks the renewed credential up.
+    const stale = `${PREFIX}-home3`;
+    await inVolume(stale, seed);
+    expect(await sb.syncLogin(stale)).toBe(false);
+    expect((await inVolume(stale, 'cat /home/agent/.claude/.credentials.json')).trim()).toBe('renewed');
+  }, 60_000);
 });

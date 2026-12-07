@@ -1,0 +1,134 @@
+import { create } from 'zustand';
+import type { ServerMessage, Thread, ThreadDetail, TimelineItem } from '../shared/types.ts';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 401)
+    throw new ApiError(401, 'Your session ended. Open the login link printed in the terminal.');
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new ApiError(res.status, body?.error ?? res.statusText);
+  }
+  return (res.status === 202 || res.status === 204 ? undefined : await res.json()) as T;
+}
+
+type Store = {
+  threads: Thread[];
+  // Timelines of the threads opened so far. `null` means the thread is gone.
+  timelines: Record<string, TimelineItem[] | null>;
+  // Why a thread could not be read, when it wasn't simply gone.
+  loadError: string;
+  loadThreads: () => Promise<void>;
+  loadThread: (id: string) => Promise<void>;
+  receive: (message: ServerMessage) => void;
+};
+
+const loading = new Set<string>();
+const stale = new Set<string>();
+let listLoading = false;
+let listStale = false;
+
+const newestFirst = (threads: Thread[]) => [...threads].sort((a, b) => b.updatedAt - a.updatedAt);
+const upsert = <T extends { id: string }>(list: T[], item: T) =>
+  list.some((x) => x.id === item.id) ? list.map((x) => (x.id === item.id ? item : x)) : [...list, item];
+
+export const useStore = create<Store>((set, get) => ({
+  threads: [],
+  timelines: {},
+  loadError: '',
+  async loadThreads() {
+    listLoading = true;
+    try {
+      set({ threads: await api<Thread[]>('GET', '/api/threads') });
+    } finally {
+      listLoading = false;
+    }
+    if (listStale) {
+      listStale = false;
+      await get().loadThreads();
+    }
+  },
+  async loadThread(id) {
+    loading.add(id);
+    try {
+      const { thread, items } = await api<ThreadDetail>('GET', `/api/threads/${id}`);
+      set((s) => ({
+        threads: newestFirst(upsert(s.threads, thread)),
+        timelines: { ...s.timelines, [id]: items },
+        loadError: '',
+      }));
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 404) {
+        set({ loadError: (error as Error).message });
+      } else
+        set((s) => ({
+          threads: s.threads.filter((t) => t.id !== id),
+          timelines: { ...s.timelines, [id]: null },
+        }));
+    }
+    loading.delete(id);
+    if (stale.delete(id)) await get().loadThread(id);
+  },
+  receive(message) {
+    // A snapshot on its way may predate this message, so it is read once more afterwards.
+    if (message.type === 'thread' || message.type === 'thread_deleted') listStale = listLoading;
+    const threadId =
+      'threadId' in message ? message.threadId : message.type === 'thread' ? message.thread.id : '';
+    if (loading.has(threadId)) stale.add(threadId);
+    if (message.type === 'thread') {
+      set((s) => ({ threads: newestFirst(upsert(s.threads, message.thread)) }));
+    } else if (message.type === 'thread_deleted') {
+      set((s) => ({
+        threads: s.threads.filter((t) => t.id !== message.threadId),
+        timelines: { ...s.timelines, [message.threadId]: null },
+      }));
+    } else if (message.type === 'item' || message.type === 'delta') {
+      const items = get().timelines[message.threadId];
+      if (!items) return;
+      let next: TimelineItem[];
+      if (message.type === 'item') {
+        next = upsert(items, message.item);
+      } else {
+        const item = items.find((i) => i.id === message.itemId);
+        // A repeat is ignored. A gap means we missed something, so read the thread again.
+        if (item?.kind === 'assistant' && item.text.length > message.at) return;
+        if (item?.kind !== 'assistant' || item.text.length < message.at) {
+          void get().loadThread(message.threadId);
+          return;
+        }
+        next = upsert(items, { ...item, text: item.text + message.text });
+      }
+      set((s) => ({ timelines: { ...s.timelines, [message.threadId]: next } }));
+    }
+  },
+}));
+
+let socket: WebSocket | undefined;
+
+// One WebSocket for the whole app. After every (re)connect, what's on screen is read again.
+export function connect() {
+  if (socket) return;
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  socket.onopen = () => {
+    const { loadThreads, loadThread, timelines } = useStore.getState();
+    void loadThreads();
+    for (const id of Object.keys(timelines)) void loadThread(id);
+  };
+  socket.onmessage = (event) => useStore.getState().receive(JSON.parse(event.data) as ServerMessage);
+  socket.onclose = () => {
+    socket = undefined;
+    setTimeout(connect, 1000);
+  };
+}

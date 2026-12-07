@@ -3,8 +3,10 @@ import type { JSX } from 'react';
 import { EmptyState, Layout } from './layout.tsx';
 import { SECTIONS, type Section } from './sections.ts';
 import { SettingsPage } from './settings.tsx';
+import { AssistantPage, ThreadPage } from './thread.tsx';
 
 const PAGES: Partial<Record<Section['path'], () => JSX.Element>> = {
+  '/assistant': AssistantPage,
   '/settings': SettingsPage,
 };
 
@@ -26,8 +28,14 @@ const sectionRoutes = SECTIONS.map((section) =>
   }),
 );
 
+const threadRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/assistant/$threadId',
+  component: ThreadPage,
+});
+
 export const router = createRouter({
-  routeTree: rootRoute.addChildren([indexRoute, ...sectionRoutes]),
+  routeTree: rootRoute.addChildren([indexRoute, ...sectionRoutes, threadRoute]),
 });
 
 declare module '@tanstack/react-router' {
