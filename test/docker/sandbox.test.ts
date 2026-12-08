@@ -1,9 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import Docker from 'dockerode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSandboxes } from '../../src/server/sandbox.ts';
@@ -84,6 +85,9 @@ afterAll(async () => {
     `${PREFIX}-work5`,
     `${PREFIX}-work6`,
     `${PREFIX}-work7`,
+    `${PREFIX}-work8`,
+    `${PREFIX}-work9`,
+    `${PREFIX}-work10`,
     sb.loginVolume,
   ])
     await docker
@@ -268,9 +272,11 @@ describe('repo seeding', () => {
     expect(await inWorkspace('ls -A | sort | tr "\\n" " "; cat kept.txt')).toBe('.git kept.txt committed');
     expect(
       (
-        await inWorkspace('git branch --show-current; git config user.email; git --no-pager log --format=%s')
+        await inWorkspace(
+          'git branch --show-current; git config user.email; git --no-pager log --format=%s; git check-ignore attachments/x',
+        )
       ).split(/\r?\n/),
-    ).toEqual(['fc/abc123', 'dev@example.com', 'first']);
+    ).toEqual(['fc/abc123', 'dev@example.com', 'first', 'attachments/x']);
 
     // The agent's work is still there after a second seed.
     await run(['sh', '-c', 'echo mine > /workspace/new.txt'], { Binds: [`${work}:/workspace`] });
@@ -295,6 +301,82 @@ describe('repo seeding', () => {
       NetworkMode: 'none',
     });
     expect(said).toBe('first');
+  }, 120_000);
+
+  it('writes attached files into the attachments folder, byte for byte', async () => {
+    const volume = `${PREFIX}-work8`;
+    const bytes = Buffer.from(Array.from({ length: 70_000 }, (_, i) => i % 256));
+    const file = (name: string, content: Buffer) => ({
+      name,
+      size: content.length,
+      open: () => Readable.from([content]),
+    });
+    await sb.attach(`${PREFIX}-files`, volume, [
+      file('my notes.txt', Buffer.from('line one\nline two')),
+      file('empty', Buffer.alloc(0)),
+      file('data.bin', bytes),
+    ]);
+    const sum = createHash('sha256').update(bytes).digest('hex');
+    const said = await run(
+      [
+        'sh',
+        '-c',
+        'cd /workspace && ls -A && ls -1N attachments && cat "attachments/my notes.txt" && echo && sha256sum attachments/data.bin',
+      ],
+      { Binds: [`${volume}:/workspace:ro`], NetworkMode: 'none' },
+    );
+    expect(said.split(/\r?\n/)).toEqual([
+      'attachments',
+      'data.bin',
+      'empty',
+      'my notes.txt',
+      'line one',
+      'line two',
+      `${sum}  attachments/data.bin`,
+    ]);
+  }, 120_000);
+
+  it('does not write through links that are already in the workspace', async () => {
+    const volume = `${PREFIX}-work9`;
+    const file = (name: string) => ({ name, size: 3, open: () => Readable.from([Buffer.from('new')]) });
+    const inVolume = (script: string) =>
+      run(['sh', '-c', `cd /workspace && ${script}`], {
+        Binds: [`${volume}:/workspace`],
+        NetworkMode: 'none',
+      });
+    await inVolume('mkdir attachments && echo mine > mine.txt && ln -s ../mine.txt attachments/notes.txt');
+    await sb.attach(`${PREFIX}-files`, volume, [file('notes.txt'), file('a  b.txt ')]);
+    expect(
+      await inVolume('cat mine.txt; cat attachments/notes.txt; echo; ls -1N attachments | tr "\\n" "|"'),
+    ).toBe('mine\r\nnew\r\na  b.txt |notes.txt|');
+
+    await inVolume('rm -r attachments && ln -s . attachments');
+    await expect(sb.attach(`${PREFIX}-files`, volume, [file('mine.txt')])).rejects.toThrow('attachments');
+    expect(await inVolume('cat mine.txt')).toBe('mine');
+  }, 120_000);
+
+  it('fails, without taking the server down, when a file cannot be read', async () => {
+    const gone = { name: 'gone.txt', size: 3, open: () => createReadStream('/nonexistent/frencrew') };
+    await expect(sb.attach(`${PREFIX}-files`, `${PREFIX}-work9`, [gone])).rejects.toThrow('ENOENT');
+  }, 120_000);
+
+  it('removes a helper with the thread containers, and one left over from before', async () => {
+    const helper = `${PREFIX}-files`;
+    const never = { name: 'x', size: 3, open: () => new PassThrough() };
+    const count = async () =>
+      (await docker.listContainers({ all: true, filters: { name: [helper] } })).length;
+    const first = sb.attach(helper, `${PREFIX}-work10`, [never]).catch(() => 'ended');
+    await new Promise((r) => setTimeout(r, 3000));
+    await sb.removeThreadContainers();
+    expect(await first).toBe('ended');
+    expect(await count()).toBe(0);
+
+    // A helper that outlived its server no longer blocks the next copy.
+    await docker.createContainer({ name: helper, Image: sb.image, Entrypoint: ['true'] });
+    await sb.attach(helper, `${PREFIX}-work10`, [
+      { name: 'ok.txt', size: 2, open: () => Readable.from([Buffer.from('ok')]) },
+    ]);
+    expect(await count()).toBe(0);
   }, 120_000);
 
   it('ends when its helper is removed, as Stop does', async () => {

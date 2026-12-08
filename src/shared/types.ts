@@ -41,7 +41,8 @@ export type Thread = {
 
 export type TimelineItem =
   // `queued`: waits for the running turn. `dropped`: was queued and never sent.
-  | { id: string; kind: 'user'; text: string; state?: 'queued' | 'dropped' }
+  // `files`: names of the attached files, as they are in the workspace's `attachments` folder.
+  | { id: string; kind: 'user'; text: string; files?: string[]; state?: 'queued' | 'dropped' }
   | { id: string; kind: 'assistant'; text: string }
   | {
       id: string;

@@ -1,5 +1,5 @@
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Check, LoaderCircle, Square, Trash2, X } from 'lucide-react';
+import { Check, LoaderCircle, Paperclip, Square, Trash2, X } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Streamdown } from 'streamdown';
 import type {
@@ -10,7 +10,10 @@ import type {
   ThreadOptions,
   TimelineItem,
 } from '../shared/types.ts';
-import { api, useStore } from './client.ts';
+import { api, upload, useStore } from './client.ts';
+
+const MAX_FILES = 10;
+const MAX_FILE = 25 * 2 ** 20;
 
 const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
 const pre = 'max-h-80 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 font-mono text-xs';
@@ -20,13 +23,28 @@ function Composer(props: {
   autoFocus?: boolean;
   sendLabel?: string;
   placeholder: string;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, attachments: string[]) => Promise<void>;
   children?: ReactNode;
 }) {
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
   const blocked = props.disabled || sending || !text.trim();
+
+  const pick = (picked: File[]) => {
+    const big = picked.find((f) => f.size > MAX_FILE);
+    const all = [...files, ...picked.filter((f) => f.size <= MAX_FILE)];
+    setError(
+      big
+        ? `${big.name} is over 25 MB.`
+        : all.length > MAX_FILES
+          ? `Attach at most ${MAX_FILES} files to a message.`
+          : '',
+    );
+    setFiles(all.slice(0, MAX_FILES));
+  };
 
   const send = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -34,8 +52,11 @@ function Composer(props: {
     setSending(true);
     setError('');
     try {
-      await props.onSend(text);
+      const ids: string[] = [];
+      for (const file of files) ids.push(await upload(file));
+      await props.onSend(text, ids);
       setText('');
+      setFiles([]);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -62,7 +83,51 @@ function Composer(props: {
         aria-label="Message"
         className="field-sizing-content max-h-60 min-h-12 w-full resize-none bg-transparent p-1 text-sm outline-none"
       />
+      {files.length > 0 && (
+        <ul className="mb-2 flex flex-wrap gap-1.5 px-1">
+          {files.map((file, index) => (
+            <li
+              // biome-ignore lint/suspicious/noArrayIndexKey: two picked files may share a name
+              key={index}
+              className="flex max-w-60 items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 text-xs"
+            >
+              <span className="truncate" title={file.name}>
+                {file.name}
+              </span>
+              <button
+                type="button"
+                aria-label={`Remove ${file.name}`}
+                disabled={sending}
+                onClick={() => setFiles(files.filter((_, i) => i !== index))}
+                className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+              >
+                <X size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="flex flex-wrap items-center gap-2">
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            pick([...(e.target.files ?? [])]);
+            e.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          title="Attach files. They are copied into the workspace, under attachments/."
+          aria-label="Attach files"
+          disabled={props.disabled || sending}
+          onClick={() => picker.current?.click()}
+          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+        >
+          <Paperclip size={16} />
+        </button>
         {props.children}
         {error ? (
           <span className="text-sm text-red-600">{error}</span>
@@ -154,9 +219,10 @@ export function NewThread({ project }: { project?: Project }) {
   }, [projectId]);
   const empty = branches?.branches.length === 0;
 
-  const start = async (text: string) => {
+  const start = async (text: string, attachments: string[]) => {
     const thread = await api<Thread>('POST', '/api/threads', {
       text,
+      attachments,
       model: model || options?.models[0]?.value,
       effort: effort || null,
       approvals,
@@ -465,6 +531,12 @@ function Item({ item, threadId }: { item: TimelineItem; threadId: string }) {
           >
             {item.text}
           </div>
+          {item.files?.map((name) => (
+            <span key={name} className="flex max-w-full items-center gap-1 text-xs text-muted-foreground">
+              <Paperclip size={12} aria-hidden className="shrink-0" />
+              <span className="truncate">{name}</span>
+            </span>
+          ))}
           {item.state && (
             <span className="text-xs text-muted-foreground">
               {item.state === 'queued' ? 'Queued. Sent when Claude finishes.' : 'Not sent'}
@@ -552,8 +624,8 @@ export function ThreadPage() {
         : { to: '/assistant' },
     );
   };
-  const send = async (text: string) => {
-    await api('POST', `/api/threads/${threadId}/messages`, { text });
+  const send = async (text: string, attachments: string[]) => {
+    await api('POST', `/api/threads/${threadId}/messages`, { text, attachments });
     following.current = true;
   };
 
@@ -629,6 +701,8 @@ export function ThreadPage() {
       </div>
       <div className="mx-auto w-full max-w-3xl px-6 pt-2 pb-5">
         <Composer
+          // A draft and its files belong to one conversation.
+          key={threadId}
           placeholder={working ? 'Add to the queue' : 'Reply'}
           sendLabel={working ? 'Queue' : 'Send'}
           disabled={!items}

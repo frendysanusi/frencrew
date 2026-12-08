@@ -1,8 +1,9 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough, Readable } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
 import { describe, expect, it } from 'vitest';
 import { connectAcp } from '../src/server/acp.ts';
 import { COOKIE } from '../src/server/auth.ts';
@@ -11,7 +12,7 @@ import { ProjectError } from '../src/server/projects.ts';
 import type { Sandboxes } from '../src/server/sandbox.ts';
 import { projects } from '../src/server/schema.ts';
 import { createApp, startServer } from '../src/server/server.ts';
-import { createThreads } from '../src/server/threads.ts';
+import { createThreads, fileName } from '../src/server/threads.ts';
 import { finish, newTurn, translate } from '../src/server/translate.ts';
 import type { ServerMessage, ThreadDetail, TimelineItem } from '../src/shared/types.ts';
 
@@ -95,6 +96,7 @@ function fakeSandboxes(
     syncMs?: number;
     stuck?: string;
     slowSeed?: boolean;
+    slowAttach?: boolean;
   } = {},
 ) {
   const delay = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -106,6 +108,7 @@ function fakeSandboxes(
   const log: string[] = [];
   const access: object[] = [];
   const seeds: object[] = [];
+  const attached: { helper: string; workspace: string; name: string; content: string }[] = [];
   const sb = {
     syncLogin: async (home: string) => {
       if (opts.syncMs) await delay(opts.syncMs);
@@ -127,6 +130,19 @@ function fakeSandboxes(
       if (!opts.slowSeed) return;
       containers.add(name);
       await new Promise<void>((exit) => exits.set(name, exit));
+      throw new Error('the helper was removed');
+    },
+    attach: async (
+      helper: string,
+      workspace: string,
+      files: { name: string; size: number; open: () => Readable }[],
+    ) => {
+      for (const { name, open } of files) {
+        attached.push({ helper, workspace, name, content: (await buffer(open())).toString() });
+      }
+      if (!opts.slowAttach) return;
+      containers.add(helper);
+      await new Promise<void>((exit) => exits.set(helper, exit));
       throw new Error('the helper was removed');
     },
     remove: async (name: string) => {
@@ -210,17 +226,19 @@ function fakeSandboxes(
       return { stdin, output, exited };
     },
   } as unknown as Sandboxes;
-  return { sb, opts, containers, volumes, calls, replies, log, access, seeds };
+  return { sb, opts, containers, volumes, calls, replies, log, access, seeds, attached };
 }
 
 function setup(
   fake = fakeSandboxes(),
   db = openDb(mkdtempSync(join(tmpdir(), 'frencrew-threads-'))),
   signedIn = true,
-  times: { idleMs?: number; stopMs?: number } = {},
+  times: { idleMs?: number; stopMs?: number; uploadMs?: number } = {},
 ) {
   const sent: ServerMessage[] = [];
+  const uploads = mkdtempSync(join(tmpdir(), 'frencrew-uploads-'));
   const threads = createThreads({
+    uploads,
     db: db.db,
     sb: fake.sb,
     prefix: 'test',
@@ -257,6 +275,16 @@ function setup(
     const res = await call('POST', '', { text, model: 'haiku', effort: 'high', approvals });
     return { res, id: res.status === 201 ? ((await res.json()) as { id: string }).id : '' };
   }
+  // Uploads a file and gives the id a message names it by.
+  async function upload(name: string, body: BodyInit = 'content') {
+    const res = await app.request(`http://${HOST}/api/threads/uploads?name=${encodeURIComponent(name)}`, {
+      method: 'POST',
+      headers: { host: HOST, cookie: `${COOKIE}=${TOKEN}` },
+      body,
+    });
+    return { status: res.status, ...((await res.json()) as { id: string; name: string; error?: string }) };
+  }
+  const waiting = () => readdirSync(uploads).length;
   const prompts = () => fake.calls.filter((c) => c.method === 'session/prompt').length;
   async function until(what: () => boolean | Promise<boolean>) {
     for (let i = 0; i < 400; i++) {
@@ -276,7 +304,7 @@ function setup(
     (await detail(id)).items.flatMap((i) =>
       i.kind === 'user' ? [`${i.text}${i.state ? ` (${i.state})` : ''}`] : [],
     );
-  return { ...fake, db, sent, call, detail, settled, create, prompts, until, users, card };
+  return { ...fake, db, sent, call, detail, settled, create, prompts, until, users, card, upload, waiting };
 }
 
 describe('translate', () => {
@@ -631,6 +659,130 @@ describe('threads API', () => {
     // An Assistant thread has no repo.
     await second.settled((await second.create()).id);
     expect(second.seeds).toEqual([]);
+  });
+
+  it('copies attached files into the workspace and tells Claude where they are', async () => {
+    const t = setup();
+    const notes = await t.upload('../../notes.txt', 'first');
+    expect(notes).toMatchObject({ status: 201, name: 'notes.txt' });
+    const body = { text: 'read it', model: 'haiku', approvals: 'full', attachments: [notes.id] };
+    const { id } = (await (await t.call('POST', '', body)).json()) as { id: string };
+    await t.settled(id);
+    const data = await t.upload('data.csv', 'a,b');
+    await t.call('POST', `/${id}/messages`, { text: 'and this', attachments: [data.id] });
+    const { items } = await t.settled(id);
+
+    const helper = `test-thread-${id}-files`;
+    const workspace = `test-thread-${id}-work`;
+    expect(t.attached).toEqual([
+      { helper, workspace, name: 'notes.txt', content: 'first' },
+      { helper, workspace, name: 'data.csv', content: 'a,b' },
+    ]);
+    const prompted = t.calls
+      .filter((c) => c.method === 'session/prompt')
+      .map((c) => (c.params.prompt as { text: string }[])[0]?.text);
+    expect(prompted).toEqual([
+      'read it\n\nI attached these files. They are in your workspace:\nattachments/notes.txt',
+      'and this\n\nI attached these files. They are in your workspace:\nattachments/data.csv',
+    ]);
+    expect(items.flatMap((i) => (i.kind === 'user' ? [i] : []))).toMatchObject([
+      { text: 'read it', files: ['notes.txt'] },
+      { text: 'and this', files: ['data.csv'] },
+    ]);
+    await t.until(() => t.waiting() === 0);
+  });
+
+  it('gives an attached file a name that stays inside the attachments folder', () => {
+    expect(fileName('../../etc/passwd')).toBe('passwd');
+    expect(fileName('C:\\Users\\me\\my notes.txt')).toBe('my notes.txt');
+    expect(fileName('.env')).toBe('env');
+    expect(fileName('-rf')).toBe('rf');
+    expect(fileName('a;b$(c)`d`\n"e".txt')).toBe('a_b__c__d___e_.txt');
+    expect(fileName('résumé 日本.pdf')).toBe('résumé 日本.pdf');
+    expect(fileName('..')).toBe('file');
+    expect(fileName('a.txt  ')).toBe('a.txt');
+    expect(fileName(`${'x'.repeat(200)}.txt`)).toHaveLength(80);
+  });
+
+  it('refuses a file that is too big, too many files, and files it does not have', async () => {
+    const t = setup();
+    const big = await t.upload('big.bin', new Uint8Array(25 * 2 ** 20 + 1));
+    expect(big).toMatchObject({ status: 413, error: 'That file is over 25 MB.' });
+    expect(t.waiting()).toBe(0);
+
+    const { id } = await t.create();
+    await t.settled(id);
+    const send = async (attachments: unknown) =>
+      (await t.call('POST', `/${id}/messages`, { text: 'hi', attachments })).status;
+    const file = await t.upload('a.txt');
+    expect(await send(Array(11).fill(file.id))).toBe(400);
+    expect(await send(['nope'])).toBe(400);
+    expect(await send([file.id, file.id])).toBe(400);
+    expect(await send('a.txt')).toBe(400);
+    // Both would land on the same name in the workspace.
+    const twin = await t.upload('dir/a.txt');
+    const refused = await t.call('POST', `/${id}/messages`, { text: 'hi', attachments: [file.id, twin.id] });
+    expect(await refused.json()).toEqual({
+      error: 'Two attached files are named a.txt. Rename one of them.',
+    });
+    expect(await send([file.id])).toBe(202);
+    await t.settled(id);
+    // A file belongs to one message.
+    expect(await send([file.id])).toBe(400);
+    expect(t.prompts()).toBe(2);
+  });
+
+  it('stops or deletes a thread while its files are still being copied', async () => {
+    const t = setup(fakeSandboxes({ slowAttach: true }));
+    const { id } = await t.create();
+    await t.settled(id);
+    for (const end of ['stop', 'delete']) {
+      const file = await t.upload('a.txt');
+      const copied = t.attached.length;
+      await t.call('POST', `/${id}/messages`, { text: 'with a file', attachments: [file.id] });
+      await t.until(() => t.attached.length === copied + 1);
+      if (end === 'stop') {
+        await t.call('POST', `/${id}/stop`);
+        expect((await t.settled(id)).items.at(-1)).toMatchObject({ kind: 'notice', text: 'Stopped.' });
+      } else {
+        expect((await t.call('DELETE', `/${id}`)).status).toBe(204);
+      }
+      expect(t.containers.has(`test-thread-${id}-files`)).toBe(false);
+    }
+    expect(t.prompts()).toBe(1);
+  });
+
+  it('forgets an upload that no message claims, and holds only so many', async () => {
+    const t = setup(undefined, undefined, true, { uploadMs: 30 });
+    const { id } = await t.create();
+    await t.settled(id);
+    const file = await t.upload('a.txt');
+    await t.until(() => t.waiting() === 0);
+    expect((await t.call('POST', `/${id}/messages`, { text: 'hi', attachments: [file.id] })).status).toBe(
+      400,
+    );
+
+    const many = setup();
+    for (let i = 0; i < 30; i++) expect((await many.upload(`${i}.txt`)).status).toBe(201);
+    expect(await many.upload('one-more.txt')).toMatchObject({
+      status: 409,
+      error: 'Too many files are waiting to be sent. Try again in a few minutes.',
+    });
+    expect(many.waiting()).toBe(30);
+  });
+
+  it('throws away the files of a message that is never sent', async () => {
+    const t = setup();
+    const { id } = await t.create('HANG');
+    await t.until(() => t.prompts() === 1);
+    const file = await t.upload('a.txt');
+    await t.call('POST', `/${id}/messages`, { text: 'never sent', attachments: [file.id] });
+    expect(t.waiting()).toBe(1);
+    await t.call('POST', `/${id}/stop`);
+    await t.settled(id);
+    expect(await t.users(id)).toEqual(['HANG', 'never sent (dropped)']);
+    expect(t.attached).toEqual([]);
+    await t.until(() => t.waiting() === 0);
   });
 
   it('stops a project thread while its repo is still being copied', async () => {

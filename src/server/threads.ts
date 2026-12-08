@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { Writable } from 'node:stream';
+import { createReadStream, createWriteStream, mkdirSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { Readable, Transform, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { Hono } from 'hono';
@@ -37,6 +41,12 @@ const MAX_SANDBOXES = 3;
 const IDLE_MS = 10 * 60_000;
 const STOP_MS = 5_000;
 const MAX_ANSWER = 2_000;
+const MAX_FILES = 10;
+const MAX_FILE = 25 * 2 ** 20;
+const TOO_BIG = 'That file is over 25 MB.';
+// Uploads no message has claimed: how many are kept, and for how long.
+const MAX_STAGED = 3 * MAX_FILES;
+const UPLOAD_MS = 10 * 60_000;
 // Claude's own names for asking before it acts, deciding by itself what to ask, and not asking.
 const MODE = { ask: 'default', auto: 'auto', full: 'bypassPermissions' };
 const isMode = (value: unknown): value is keyof typeof MODE =>
@@ -46,14 +56,27 @@ const isMode = (value: unknown): value is keyof typeof MODE =>
 class Stopped extends Error {}
 
 export class ThreadError extends Error {
-  status: 400 | 404 | 409;
-  constructor(status: 400 | 404 | 409, message: string) {
+  status: 400 | 404 | 409 | 413;
+  constructor(status: 400 | 404 | 409 | 413, message: string) {
     super(message);
     this.status = status;
   }
 }
 
 type Row = typeof threads.$inferSelect;
+type UserItem = Extract<TimelineItem, { kind: 'user' }>;
+// An uploaded file, waiting on disk for the turn of the message it belongs to.
+type Staged = { name: string; path: string; size: number };
+
+// The name a file gets in the workspace: its last path part, with nothing a shell or a path could act on.
+export const fileName = (given: string) =>
+  basename(given.replaceAll('\\', '/'))
+    .replace(/[^\p{L}\p{N}_. -]/gu, '_')
+    .replace(/^[. -]+/, '')
+    .trimEnd()
+    // Short enough for a file name in any script.
+    .slice(-80) || 'file';
+
 type RequestItem = Extract<TimelineItem, { kind: 'request' }>;
 // A card the agent waits on. `close(null)` ends it without an answer.
 type Ask = { item: RequestItem; close: (answer: RequestAnswer | null) => void };
@@ -67,8 +90,11 @@ type Deps = {
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
   projects?: Pick<Projects, 'source'>;
+  // Where uploaded files wait. Without it, nothing can be attached.
+  uploads?: string;
   idleMs?: number;
   stopMs?: number;
+  uploadMs?: number;
 };
 
 // Full access: nothing is asked. The thread still runs inside its sandbox.
@@ -97,10 +123,15 @@ export function createThreads({
   broadcast,
   claudeSignedIn,
   projects,
+  uploads,
   idleMs = IDLE_MS,
   stopMs = STOP_MS,
+  uploadMs = UPLOAD_MS,
 }: Deps) {
   const sessions = new Map<string, Live>();
+  const staged = new Map<string, Staged>();
+  // Uploads still on their way in.
+  let arriving = 0;
   // Items of the running turn, per thread. They are saved when they complete.
   const turns = new Map<string, Turn>();
   // One thing at a time per thread, in order. This is also the queue of messages.
@@ -447,7 +478,15 @@ export function createThreads({
     holders.set(id, Date.now());
   }
 
-  async function turn(id: string, item: Extract<TimelineItem, { kind: 'user' }>, stops: number) {
+  async function turn(id: string, item: UserItem, stops: number, files: Staged[]) {
+    try {
+      await deliver(id, item, stops, files);
+    } finally {
+      await unstage(files);
+    }
+  }
+
+  async function deliver(id: string, { state, ...item }: UserItem, stops: number, files: Staged[]) {
     const stoppedNow = () => stopCount(id) !== stops;
     if (gone(id)) return;
     if (stoppedNow()) {
@@ -455,7 +494,7 @@ export function createThreads({
       return settle(id);
     }
     // Saved again without the mark, which also moves it below the answer it waited for.
-    if (item.state) add(id, { id: item.id, kind: 'user', text: item.text });
+    if (state) add(id, item);
 
     const current = newTurn();
     let failure: string | undefined;
@@ -467,10 +506,22 @@ export function createThreads({
       if (stoppedNow()) throw new Stopped();
       // Every turn starts in the mode the thread has now, whatever happened since the last one.
       await setMode(live, find(id)?.approvals ?? 'ask');
+      let text = item.text;
+      if (files.length) {
+        const { container, work } = names(id);
+        await sb.attach(
+          `${container}-files`,
+          work,
+          files.map(({ name, path, size }) => ({ name, size, open: () => createReadStream(path) })),
+        );
+        if (stoppedNow()) throw new Stopped();
+        const paths = files.map((f) => `attachments/${f.name}`).join('\n');
+        text += `\n\nI attached these files. They are in your workspace:\n${paths}`;
+      }
       turns.set(id, current);
       await live.acp.call('session/prompt', {
         sessionId: live.sessionId,
-        prompt: [{ type: 'text', text: item.text }],
+        prompt: [{ type: 'text', text }],
       });
     } catch (error) {
       if (!stoppedNow()) {
@@ -514,20 +565,21 @@ export function createThreads({
   }
 
   // Counts the message before anything is awaited, so the order of messages is the order of calls.
-  function run(id: string, text: string) {
+  function run(id: string, text: string, files: Staged[] = []) {
     clearTimeout(idleTimers.get(id));
     const queued = busy(id);
     pending.set(id, (pending.get(id) ?? 0) + 1);
     if (!queued) update(id, { status: 'working' });
-    const item: Extract<TimelineItem, { kind: 'user' }> = {
+    const item: UserItem = {
       id: randomUUID(),
       kind: 'user',
       text,
+      ...(files.length > 0 && { files: files.map((f) => f.name) }),
       ...(queued && { state: 'queued' }),
     };
     add(id, item);
     const stops = stopCount(id);
-    enqueue(id, () => turn(id, item, stops));
+    enqueue(id, () => turn(id, item, stops, files));
   }
 
   // Ends the running turn and drops the queue. The session stays, so the next message continues it.
@@ -537,6 +589,8 @@ export function createThreads({
     generation.set(id, stopCount(id) + 1);
     waiting.get(id)?.();
     closeAsks(id);
+    // Ends a copy of attached files, which runs before the turn has anything to cancel.
+    sb.remove(`${names(id).container}-files`).catch(() => {});
     const running = turns.get(id);
     const live = sessions.get(id);
     // A sandbox that is still starting has no turn to cancel, so it is ended instead.
@@ -550,8 +604,8 @@ export function createThreads({
   }
 
   function kill(id: string) {
-    const done = sb
-      .remove(names(id).container)
+    const { container } = names(id);
+    const done = Promise.all([sb.remove(container), sb.remove(`${container}-files`)])
       .catch(() => {})
       .then(() => {
         sessions.delete(id);
@@ -593,8 +647,64 @@ export function createThreads({
     return text;
   };
 
+  const unstage = (files: Staged[]) =>
+    Promise.all(files.map((f) => rm(f.path, { force: true }))).then(() => {});
+
+  // Keeps an uploaded file until a message names it. The size is counted here, not taken on trust.
+  async function upload(name: unknown, body: ReadableStream<Uint8Array> | null) {
+    if (!uploads) throw new ThreadError(400, 'Files cannot be attached here.');
+    if (typeof name !== 'string' || !name) throw new ThreadError(400, 'The file needs a name.');
+    if (staged.size + arriving >= MAX_STAGED) {
+      throw new ThreadError(409, 'Too many files are waiting to be sent. Try again in a few minutes.');
+    }
+    arriving++;
+    const id = randomUUID();
+    const file: Staged = { name: fileName(name), path: join(uploads, id), size: 0 };
+    const count = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        file.size += chunk.length;
+        done(file.size > MAX_FILE ? new ThreadError(413, TOO_BIG) : null, chunk);
+      },
+    });
+    try {
+      await pipeline(
+        body ? Readable.fromWeb(body as never) : Readable.from([]),
+        count,
+        createWriteStream(file.path),
+      );
+    } catch (error) {
+      await unstage([file]);
+      throw error;
+    } finally {
+      arriving--;
+    }
+    staged.set(id, file);
+    setTimeout(() => {
+      if (staged.delete(id)) void unstage([file]);
+    }, uploadMs).unref();
+    return { id, name: file.name };
+  }
+
+  // The uploads a message names. Each belongs to one message only.
+  function attachments(ids: unknown): Staged[] {
+    if (ids === undefined) return [];
+    if (!Array.isArray(ids) || ids.length > MAX_FILES) {
+      throw new ThreadError(400, `Attach at most ${MAX_FILES} files to a message.`);
+    }
+    const files = ids.map((id) => staged.get(id));
+    if (files.some((f) => !f) || new Set(ids).size !== ids.length) {
+      throw new ThreadError(400, 'An attached file is no longer there. Attach it again.');
+    }
+    const names = (files as Staged[]).map((f) => f.name);
+    const twice = names.find((name, i) => names.indexOf(name) !== i);
+    if (twice) throw new ThreadError(400, `Two attached files are named ${twice}. Rename one of them.`);
+    for (const id of ids) staged.delete(id);
+    return files as Staged[];
+  }
+
   async function create(input: {
     text?: unknown;
+    attachments?: unknown;
     model?: unknown;
     effort?: unknown;
     approvals?: unknown;
@@ -604,9 +714,10 @@ export function createThreads({
     branch?: unknown;
   }): Promise<Thread> {
     const text = message(input.text);
-    const { model, effort, approvals = 'ask', files = 'read_write', network = 'open' } = input;
+    const { model, effort, approvals = 'ask', files: access = 'read_write', network = 'open' } = input;
     if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
-    if (files !== 'read_write' && files !== 'read_only') throw new ThreadError(400, 'Pick a files setting.');
+    if (access !== 'read_write' && access !== 'read_only')
+      throw new ThreadError(400, 'Pick a files setting.');
     if (network !== 'open' && network !== 'offline') throw new ThreadError(400, 'Pick a network setting.');
     if (typeof model !== 'string' || !VALUE.test(model)) throw new ThreadError(400, 'Pick a model.');
     if (effort != null && (typeof effort !== 'string' || !VALUE.test(effort))) {
@@ -623,6 +734,7 @@ export function createThreads({
       });
     }
     if (!(await claudeSignedIn())) throw new ThreadError(409, SIGN_IN);
+    const files = attachments(input.attachments);
     const row = db
       .insert(threads)
       .values({
@@ -635,22 +747,22 @@ export function createThreads({
         effort: effort && effort !== 'default' ? effort : null,
         harness: 'claude',
         approvals,
-        files,
+        files: access,
         network,
         status: 'working',
       })
       .returning()
       .get();
     broadcast({ type: 'thread', thread: toThread(row) });
-    run(row.id, text);
+    run(row.id, text, files);
     return toThread(need(row.id));
   }
 
-  function send(id: string, text: unknown) {
+  function send(id: string, text: unknown, files?: unknown) {
     need(id);
     const body = message(text);
     if (deleted.has(id)) throw new ThreadError(404, 'No such thread.');
-    run(id, body);
+    run(id, body, attachments(files));
   }
 
   async function remove(id: string) {
@@ -662,6 +774,7 @@ export function createThreads({
       waiting.get(id)?.();
       closeAsks(id);
       // Removing the sandbox ends a running turn, so the wait below is short.
+      await sb.remove(`${container}-files`);
       await sb.remove(container);
       await chains.get(id);
       await retire(id);
@@ -737,6 +850,11 @@ export function createThreads({
 
   // Sessions live in this process, so sandboxes and turns from an earlier run are over.
   function start() {
+    // Uploads of an earlier run belong to messages that will never be sent.
+    if (uploads) {
+      rmSync(uploads, { recursive: true, force: true });
+      mkdirSync(uploads, { recursive: true, mode: 0o700 });
+    }
     for (const { id } of db
       .select()
       .from(threads)
@@ -774,6 +892,7 @@ export function createThreads({
     list,
     get,
     create,
+    upload,
     send,
     stop,
     markRead,
@@ -798,9 +917,11 @@ export function threadRoutes(t: Threads) {
     .get('/options', async (c) => c.json(await t.options()))
     .get('/', (c) => c.json(t.list()))
     .post('/', async (c) => c.json(await t.create(await c.req.json().catch(() => ({}))), 201))
+    .post('/uploads', async (c) => c.json(await t.upload(c.req.query('name'), c.req.raw.body), 201))
     .get('/:id', (c) => c.json(t.get(c.req.param('id'))))
     .post('/:id/messages', async (c) => {
-      t.send(c.req.param('id'), (await c.req.json().catch(() => ({}))).text);
+      const { text, attachments } = await c.req.json().catch(() => ({}));
+      t.send(c.req.param('id'), text, attachments);
       return c.body(null, 202);
     })
     .post('/:id/stop', (c) => {

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -50,6 +51,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
   const threads = createThreads({
     db,
     projects,
+    uploads: join(home, 'uploads'),
     sb: sandboxes,
     prefix: config.prefix,
     broadcast: (message) => broadcast(message),
