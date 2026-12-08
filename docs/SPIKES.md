@@ -25,6 +25,8 @@ Throwaway checks of the risky parts, run 2026-12-06 on Linux (Docker 29.1.3, 8 C
 | Per chunk (461) | 1 ms | 3 ms | 15 ms | 50 ms |
 
 - New sessions start in `auto` mode, so "Ask first" must set `default`.
+- In `default` mode Claude still runs read-only commands such as `echo` without asking.
+- Claude's question tool is offered only when the client declares `elicitation.form`. Questions arrive as `elicitation/create`, and a withdrawn request as `$/cancel_request`.
 - The adapter sends the account's email and organization over ACP. Never log or store them.
 
 ## S2: Sharing the login

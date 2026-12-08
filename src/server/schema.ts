@@ -46,7 +46,7 @@ export const threads = sqliteTable('threads', {
   network: text('network', { enum: ['open', 'offline'] })
     .notNull()
     .default('open'),
-  approvals: text('approvals', { enum: ['ask', 'full'] })
+  approvals: text('approvals', { enum: ['ask', 'auto', 'full'] })
     .notNull()
     .default('ask'),
   // Changed since it was last opened.

@@ -8,6 +8,7 @@ const thread = (id: string): Thread => ({
   model: 'haiku',
   effort: null,
   status: 'done',
+  approvals: 'ask',
   unread: false,
   waiting: false,
   updatedAt: 1,

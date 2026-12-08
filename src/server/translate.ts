@@ -1,7 +1,7 @@
-import type { TimelineItem } from '../shared/types.ts';
+import type { Question, TimelineItem } from '../shared/types.ts';
 
 const CAP = 100_000;
-const cap = (text: string) => (text.length > CAP ? `${text.slice(0, CAP)}\n… (cut)` : text);
+export const cap = (text: string) => (text.length > CAP ? `${text.slice(0, CAP)}\n… (cut)` : text);
 
 type Tool = Extract<TimelineItem, { kind: 'tool' }>;
 const STATUSES = new Set<string>(['pending', 'in_progress', 'completed', 'failed']);
@@ -115,6 +115,28 @@ export function translate(turn: Turn, update: Update): Change[] {
     default:
       return [];
   }
+}
+
+// The adapter sends Claude's questions as form fields `question_<n>`, each with a free-text
+// companion `question_<n>_custom`. A single question's text is the form's message.
+export function readQuestions(form: { message?: unknown; requestedSchema?: { properties?: Update } }) {
+  const questions: Question[] = [];
+  for (const [key, value] of Object.entries(form.requestedSchema?.properties ?? {})) {
+    if (!/^question_\d+$/.test(key) || !value || typeof value !== 'object') continue;
+    const field = value as Update;
+    const offered = field.oneOf ?? (field.items as Update | undefined)?.anyOf;
+    questions.push({
+      key,
+      header: str(field.title),
+      text: cap(str(field.description) ?? str(form.message) ?? ''),
+      multi: field.type === 'array',
+      options: (Array.isArray(offered) ? (offered as Update[]) : []).flatMap((option) => {
+        const label = str(option.const);
+        return label ? [{ label: cap(label), description: str(option.description) }] : [];
+      }),
+    });
+  }
+  return questions;
 }
 
 // The turn is over: whatever is still open is as complete as it gets.
