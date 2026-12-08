@@ -7,9 +7,17 @@ import Docker from 'dockerode';
 
 const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
 const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
-const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh'];
+const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh', 'proxy.mjs'];
 const IMAGE_REPO = 'frencrew-sandbox';
 const THREAD_LABEL = 'frencrew.thread';
+const OFFLINE_LABEL = 'frencrew.offline';
+const PROXY_PORT = 3128;
+// All an offline sandbox can reach: what Claude needs to talk to its model and renew its login.
+const OFFLINE_HOSTS = ['api.anthropic.com', 'mcp-proxy.anthropic.com', 'platform.claude.com'];
+const LOCKED = { ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges'] };
+
+// What a thread's sandbox may touch. Both are enforced from outside the sandbox.
+export type Access = { readOnly?: boolean; offline?: boolean };
 // `back`: credentials, which a sandbox may renew. `.claude.json` also holds a thread's own state.
 const LOGIN_FILES = [
   { file: '.claude.json', back: false },
@@ -21,6 +29,9 @@ export type Sandboxes = ReturnType<typeof createSandboxes>;
 
 export function createSandboxes(prefix: string, docker = new Docker()) {
   const network = `${prefix}-open`;
+  // No route out at all. Offline sandboxes sit here, with the proxy as their only neighbour of use.
+  const offline = `${prefix}-offline`;
+  const proxy = `${prefix}-proxy`;
   const loginVolume = `${prefix}-login`;
   const labels = { 'frencrew.prefix': prefix };
   const hash = createHash('sha256');
@@ -66,11 +77,24 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     return image;
   }
 
-  async function ensureNetwork() {
-    const found = await docker.listNetworks({ filters: { name: [network] } });
-    if (!found.some((n) => n.Name === network)) {
-      await docker.createNetwork({ Name: network, Driver: 'bridge', Labels: labels });
+  const networks = new Map<string, Promise<void>>();
+  // Once per network, however many sandboxes start together.
+  function ensureNetwork(name: string) {
+    let ready = networks.get(name);
+    if (!ready) {
+      ready = createNetwork(name).catch((error) => {
+        networks.delete(name);
+        throw error;
+      });
+      networks.set(name, ready);
     }
+    return ready;
+  }
+
+  async function createNetwork(name: string) {
+    const found = await docker.listNetworks({ filters: { name: [name] } });
+    if (found.some((n) => n.Name === name)) return;
+    await docker.createNetwork({ Name: name, Driver: 'bridge', Internal: name === offline, Labels: labels });
   }
 
   // Runs a throwaway container from the sandbox image and returns its exit code.
@@ -84,21 +108,30 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     }
   }
 
-  async function create(name: string, volumes: { home: string; workspace?: string }, thread = false) {
-    await ensureNetwork();
+  async function create(
+    name: string,
+    volumes: { home: string; workspace?: string },
+    thread = false,
+    access: Access = {},
+  ) {
+    await ensureNetwork(access.offline ? offline : network);
     const binds = [`${volumes.home}:/home/agent`, `${SKILLS_DIR}:/skills:ro`];
-    if (volumes.workspace) binds.push(`${volumes.workspace}:/workspace`);
+    if (volumes.workspace) binds.push(`${volumes.workspace}:/workspace${access.readOnly ? ':ro' : ''}`);
+    const via = `http://${proxy}:${PROXY_PORT}`;
     await docker.createContainer({
       name,
       Image: await ensureImage(),
-      Labels: thread ? { ...labels, [THREAD_LABEL]: 'true' } : labels,
+      Labels: {
+        ...labels,
+        ...(thread && { [THREAD_LABEL]: 'true' }),
+        ...(access.offline && { [OFFLINE_LABEL]: 'true' }),
+      },
+      Env: access.offline ? [`HTTPS_PROXY=${via}`, `https_proxy=${via}`] : [],
       HostConfig: {
+        ...LOCKED,
         Binds: binds,
-        NetworkMode: network,
-        ReadonlyRootfs: true,
+        NetworkMode: access.offline ? offline : network,
         Tmpfs: { '/tmp': 'rw,exec,nosuid,size=512m' },
-        CapDrop: ['ALL'],
-        SecurityOpt: ['no-new-privileges'],
         Memory: 2 ** 30,
         NanoCpus: 2e9,
         PidsLimit: 256,
@@ -114,23 +147,64 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
 
   // Starts the sandbox, then a short-lived helper with NET_ADMIN applies the firewall to its network.
   async function start(name: string) {
-    await docker.getContainer(name).start();
+    const container = docker.getContainer(name);
+    const isOffline = (await container.inspect()).Config.Labels?.[OFFLINE_LABEL] === 'true';
+    const rules = isOffline
+      ? ['offline', await ensureProxy(), String(PROXY_PORT)]
+      : ['open', await gateway()];
+    await container.start();
     const status = await helper({
       User: 'root',
       Entrypoint: ['firewall.sh'],
-      Cmd: [await gateway()],
-      HostConfig: {
-        NetworkMode: `container:${name}`,
-        ReadonlyRootfs: true,
-        CapDrop: ['ALL'],
-        CapAdd: ['NET_ADMIN'],
-        SecurityOpt: ['no-new-privileges'],
-      },
+      Cmd: rules,
+      HostConfig: { ...LOCKED, NetworkMode: `container:${name}`, CapAdd: ['NET_ADMIN'] },
     });
     if (status !== 0) {
       await remove(name);
       throw new Error(`firewall setup failed for ${name}`);
     }
+  }
+
+  // The proxy's address on the offline network, if it is running from the current image.
+  async function proxyAddress() {
+    const found = await docker
+      .getContainer(proxy)
+      .inspect()
+      .catch(() => null);
+    if (!found?.State.Running || found.Config.Image !== image) return undefined;
+    return found.NetworkSettings.Networks[offline]?.IPAddress || undefined;
+  }
+
+  let proxyStarting: Promise<string> | undefined;
+  // One proxy serves every offline sandbox. It starts when the first one needs it.
+  async function ensureProxy() {
+    if (proxyStarting) return proxyStarting;
+    const address = await proxyAddress();
+    if (address) return address;
+    proxyStarting ??= startProxy().finally(() => {
+      proxyStarting = undefined;
+    });
+    return proxyStarting;
+  }
+
+  // It reaches the internet like an open sandbox does, firewall included, and joins the offline network.
+  async function startProxy() {
+    await Promise.all([ensureNetwork(network), ensureNetwork(offline)]);
+    await remove(proxy);
+    await docker.createContainer({
+      name: proxy,
+      Image: await ensureImage(),
+      // Labelled like a thread's sandbox so it goes when they do, and never outlives the server.
+      Labels: { ...labels, [THREAD_LABEL]: 'true' },
+      Entrypoint: ['tini', '--', 'node', '/usr/local/bin/proxy.mjs'],
+      Cmd: [String(PROXY_PORT), ...OFFLINE_HOSTS],
+      HostConfig: { ...LOCKED, NetworkMode: network, Memory: 2 ** 27, PidsLimit: 64 },
+    });
+    await docker.getNetwork(offline).connect({ Container: proxy });
+    await start(proxy);
+    const address = await proxyAddress();
+    if (!address) throw new Error('the offline proxy did not start');
+    return address;
   }
 
   async function remove(name: string) {
@@ -205,10 +279,8 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
       Entrypoint: ['sh', '-c', `back=0\n${script}\nexit $back`],
       HostConfig: {
         Binds: [`${loginVolume}:/login`, `${home}:/home/agent`],
+        ...LOCKED,
         NetworkMode: 'none',
-        ReadonlyRootfs: true,
-        CapDrop: ['ALL'],
-        SecurityOpt: ['no-new-privileges'],
       },
     });
     if (status !== 0 && status !== 10) throw new Error('copying the login failed');
@@ -218,12 +290,14 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
   return {
     image,
     network,
+    offline,
     loginVolume,
     gateway,
     imageState: () => imageState,
     ensureImage,
     create,
     start,
+    ensureProxy,
     remove,
     removeVolume,
     removeThreadContainers,

@@ -9,6 +9,8 @@ const thread = (id: string): Thread => ({
   effort: null,
   status: 'done',
   approvals: 'ask',
+  files: 'read_write',
+  network: 'open',
   unread: false,
   waiting: false,
   updatedAt: 1,

@@ -111,6 +111,8 @@ export function AssistantPage() {
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [approvals, setApprovals] = useState<Thread['approvals']>('ask');
+  const [files, setFiles] = useState<Thread['files']>('read_write');
+  const [network, setNetwork] = useState<Thread['network']>('open');
 
   useEffect(() => {
     api<ThreadOptions>('GET', '/api/threads/options').then(setOptions, (e: Error) => setError(e.message));
@@ -122,6 +124,8 @@ export function AssistantPage() {
       model: model || options?.models[0]?.value,
       effort: effort || null,
       approvals,
+      files,
+      network,
     });
     await navigate({ to: '/assistant/$threadId', params: { threadId: thread.id } });
   };
@@ -169,6 +173,26 @@ export function AssistantPage() {
               ))}
             </select>
             <AccessPicker value={approvals} onChange={setApprovals} />
+            <select
+              aria-label="Files"
+              title="Read-only: nothing in the workspace can be changed. Set once, when the conversation starts."
+              className={field}
+              value={files}
+              onChange={(e) => setFiles(e.target.value as Thread['files'])}
+            >
+              <option value="read_write">Files: read-write</option>
+              <option value="read_only">Files: read-only</option>
+            </select>
+            <select
+              aria-label="Network"
+              title="Offline: the sandbox reaches Claude's own servers and nothing else. Set once, when the conversation starts."
+              className={field}
+              value={network}
+              onChange={(e) => setNetwork(e.target.value as Thread['network'])}
+            >
+              <option value="open">Network: open</option>
+              <option value="offline">Network: offline</option>
+            </select>
           </>
         ) : (
           !error && (
@@ -461,17 +485,24 @@ export function ThreadPage() {
     <div className="flex h-full flex-col">
       <header className="border-b border-border">
         <div className="mx-auto flex max-w-3xl items-center gap-3 px-6 py-3">
-          <h1 className="truncate font-semibold">{thread?.title ?? '…'}</h1>
-          <span className="shrink-0 text-xs text-muted-foreground">
+          <h1 className="min-w-24 truncate font-semibold">{thread?.title ?? '…'}</h1>
+          <span className="shrink-[3] truncate text-xs text-muted-foreground">
             {thread &&
-              [thread.model, thread.effort && `${thread.effort} reasoning`].filter(Boolean).join(' · ')}
+              [
+                thread.model,
+                thread.effort && `${thread.effort} reasoning`,
+                thread.files === 'read_only' && 'read-only',
+                thread.network === 'offline' && 'offline',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
           </span>
           <button
             type="button"
             onClick={remove}
             title="Delete conversation"
             aria-label="Delete conversation"
-            className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="ml-auto shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <Trash2 size={16} />
           </button>

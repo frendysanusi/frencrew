@@ -57,7 +57,8 @@ type RequestItem = Extract<TimelineItem, { kind: 'request' }>;
 // A card the agent waits on. `close(null)` ends it without an answer.
 type Ask = { item: RequestItem; close: (answer: RequestAnswer | null) => void };
 // `login`: which version of the shared login this sandbox last synced with.
-type Live = { acp: Acp; sessionId: string; login: number };
+// `proxy`: the offline proxy's address when this sandbox started, which is all it may reach.
+type Live = { acp: Acp; sessionId: string; login: number; proxy?: string };
 type Deps = {
   db: BetterSQLite3Database<typeof schema>;
   sb: Sandboxes;
@@ -142,6 +143,8 @@ export function createThreads({
     effort: row.effort,
     status: row.status,
     approvals: row.approvals,
+    files: row.files,
+    network: row.network,
     unread: row.unread,
     waiting: waiting.has(row.id),
     updatedAt: row.updatedAt.getTime(),
@@ -317,7 +320,10 @@ export function createThreads({
   async function open(row: Row, aborted: () => boolean): Promise<Live> {
     await killing.get(row.id);
     const existing = sessions.get(row.id);
-    if (existing) return existing;
+    // If the offline proxy came back at another address, this sandbox has lost its only way out.
+    const cutOff = existing && row.network === 'offline' && (await sb.ensureProxy()) !== existing.proxy;
+    if (existing && !cutOff) return existing;
+    if (cutOff) await retire(row.id);
     await takeSlot(row.id, aborted);
     try {
       return await launch(row, aborted);
@@ -336,9 +342,13 @@ export function createThreads({
     await sb.remove(container);
     const login = await syncLogin(home);
     alive();
-    await sb.create(container, { home, workspace: work }, true);
+    await sb.create(container, { home, workspace: work }, true, {
+      readOnly: row.files === 'read_only',
+      offline: row.network === 'offline',
+    });
     alive();
     await sb.start(container);
+    const proxy = row.network === 'offline' ? await sb.ensureProxy() : undefined;
     alive();
     const acp = await connect(container, {
       onUpdate: (update) => {
@@ -379,7 +389,7 @@ export function createThreads({
       await acp.call('session/set_config_option', { sessionId, configId: 'effort', value: row.effort });
     }
     alive();
-    const live = { acp, sessionId, login };
+    const live = { acp, sessionId, login, proxy };
     sessions.set(row.id, live);
     return live;
   }
@@ -573,10 +583,14 @@ export function createThreads({
     model?: unknown;
     effort?: unknown;
     approvals?: unknown;
+    files?: unknown;
+    network?: unknown;
   }): Promise<Thread> {
     const text = message(input.text);
-    const { model, effort, approvals = 'ask' } = input;
+    const { model, effort, approvals = 'ask', files = 'read_write', network = 'open' } = input;
     if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
+    if (files !== 'read_write' && files !== 'read_only') throw new ThreadError(400, 'Pick a files setting.');
+    if (network !== 'open' && network !== 'offline') throw new ThreadError(400, 'Pick a network setting.');
     if (typeof model !== 'string' || !VALUE.test(model)) throw new ThreadError(400, 'Pick a model.');
     if (effort != null && (typeof effort !== 'string' || !VALUE.test(effort))) {
       throw new ThreadError(400, 'Pick a reasoning level.');
@@ -592,6 +606,8 @@ export function createThreads({
         effort: effort && effort !== 'default' ? effort : null,
         harness: 'claude',
         approvals,
+        files,
+        network,
         status: 'working',
       })
       .returning()

@@ -27,6 +27,9 @@ export type Thread = {
   // `ask`: the agent asks before it acts. `auto`: it asks only for what it judges risky.
   // `full`: it never asks. All three stay inside the sandbox.
   approvals: 'ask' | 'auto' | 'full';
+  // Fixed when the thread is created, and enforced by its sandbox.
+  files: 'read_write' | 'read_only';
+  network: 'open' | 'offline';
   unread: boolean;
   // Its turn can't start until one of the sandboxes is free.
   waiting: boolean;
