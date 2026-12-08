@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PassThrough, type Writable } from 'node:stream';
+import { PassThrough, type Readable, type Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import Docker from 'dockerode';
 
@@ -207,6 +207,70 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     return address;
   }
 
+  // Fills an empty workspace volume with a repo: the bundle's branch, checked out on a new work branch.
+  // A helper that mounts only that volume does it, so it works for read-only and stopped sandboxes.
+  // A workspace that was already filled is left alone.
+  // The helper runs under `name`, the thread's own container name, so stopping the thread ends it.
+  async function seed(
+    name: string,
+    workspace: string,
+    // Called once the helper is ready to read: output of a finished git that nobody reads is thrown away.
+    bundle: () => Readable,
+    repo: { branch: string; work: string; name: string; email: string; format: string },
+  ) {
+    const script = `cd /workspace
+[ "$(git config frencrew.seeded 2>/dev/null)" = true ] && exit 0
+find . -mindepth 1 -delete
+git init -q --object-format="$FORMAT" . && cat > .git/in.bundle &&
+git fetch -q .git/in.bundle "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" && rm .git/in.bundle &&
+git checkout -q -b "$WORK" "origin/$BRANCH" &&
+git config user.name "$NAME" && git config user.email "$EMAIL" && git config frencrew.seeded true`;
+    const container = await docker.createContainer({
+      name,
+      Image: await ensureImage(),
+      Labels: labels,
+      User: 'agent',
+      Entrypoint: ['sh', '-c', script],
+      Env: [
+        `BRANCH=${repo.branch}`,
+        `WORK=${repo.work}`,
+        `NAME=${repo.name}`,
+        `EMAIL=${repo.email}`,
+        `FORMAT=${repo.format}`,
+      ],
+      AttachStdin: true,
+      OpenStdin: true,
+      StdinOnce: true,
+      HostConfig: {
+        ...LOCKED,
+        Binds: [`${workspace}:/workspace`],
+        NetworkMode: 'none',
+        Tmpfs: { '/tmp': 'rw,size=64m' },
+      },
+    });
+    let source: Readable | undefined;
+    try {
+      const stdin = await container.attach({ stream: true, stdin: true, hijack: true });
+      // The helper stops reading when the workspace is already filled.
+      stdin.on('error', () => {});
+      await container.start();
+      source = bundle();
+      source.pipe(stdin);
+      if ((await container.wait()).StatusCode !== 0) {
+        const said = (await container.logs({ stdout: true, stderr: true })).toString('latin1');
+        throw new Error(
+          `copying the repo into the sandbox failed: ${said
+            .replace(/[^ -~]+/g, ' ')
+            .trim()
+            .slice(-300)}`,
+        );
+      }
+    } finally {
+      source?.destroy();
+      await remove(name);
+    }
+  }
+
   async function remove(name: string) {
     await docker
       .getContainer(name)
@@ -298,6 +362,7 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     create,
     start,
     ensureProxy,
+    seed,
     remove,
     removeVolume,
     removeThreadContainers,

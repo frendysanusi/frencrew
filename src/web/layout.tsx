@@ -3,9 +3,12 @@ import { Fragment, useEffect } from 'react';
 import type { Thread } from '../shared/types.ts';
 import { connect, useStore } from './client.ts';
 import { SECTIONS, type Section } from './sections.ts';
+import { threadLink } from './thread.tsx';
 
 export function Layout() {
-  const threads = useStore((s) => s.threads);
+  const all = useStore((s) => s.threads);
+  const projects = useStore((s) => s.projects);
+  const threads = all.filter((t) => !t.projectId);
   useEffect(connect, []);
   return (
     <div className="flex h-screen">
@@ -25,19 +28,32 @@ export function Layout() {
             {path === '/assistant' && threads.length > 0 && (
               <div className="mb-1 flex max-h-[40vh] flex-col gap-0.5 overflow-auto pl-6">
                 {threads.map((thread) => (
-                  <Link
-                    key={thread.id}
-                    to="/assistant/$threadId"
-                    params={{ threadId: thread.id }}
-                    title={thread.title}
-                    className="flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-background hover:text-foreground"
-                    activeProps={{ className: 'bg-background !text-foreground' }}
-                  >
-                    <span className={`truncate ${thread.unread ? 'font-semibold text-foreground' : ''}`}>
-                      {thread.title}
-                    </span>
-                    <StatusDot thread={thread} />
-                  </Link>
+                  <ThreadLink key={thread.id} thread={thread} />
+                ))}
+              </div>
+            )}
+            {path === '/projects' && projects.length > 0 && (
+              <div className="mb-1 flex max-h-[40vh] flex-col gap-0.5 overflow-auto pl-6">
+                {projects.map((project) => (
+                  <Fragment key={project.id}>
+                    <Link
+                      to="/projects/$projectId"
+                      params={{ projectId: project.id }}
+                      activeOptions={{ exact: true }}
+                      title={project.path}
+                      className={`${row} font-medium`}
+                      activeProps={{ className: 'bg-background !text-foreground' }}
+                    >
+                      <span className="truncate">{project.name}</span>
+                    </Link>
+                    <div className="flex flex-col gap-0.5 pl-3">
+                      {all
+                        .filter((t) => t.projectId === project.id)
+                        .map((thread) => (
+                          <ThreadLink key={thread.id} thread={thread} />
+                        ))}
+                    </div>
+                  </Fragment>
                 ))}
               </div>
             )}
@@ -48,6 +64,25 @@ export function Layout() {
         <Outlet />
       </main>
     </div>
+  );
+}
+
+const row =
+  'flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-background hover:text-foreground';
+
+function ThreadLink({ thread }: { thread: Thread }) {
+  return (
+    <Link
+      {...threadLink(thread)}
+      title={thread.title}
+      className={row}
+      activeProps={{ className: 'bg-background !text-foreground' }}
+    >
+      <span className={`truncate ${thread.unread ? 'font-semibold text-foreground' : ''}`}>
+        {thread.title}
+      </span>
+      <StatusDot thread={thread} />
+    </Link>
   );
 }
 

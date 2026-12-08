@@ -1,12 +1,14 @@
 import { createRootRoute, createRoute, createRouter, redirect } from '@tanstack/react-router';
 import type { JSX } from 'react';
 import { EmptyState, Layout } from './layout.tsx';
+import { ProjectPage, ProjectsPage } from './projects.tsx';
 import { SECTIONS, type Section } from './sections.ts';
 import { SettingsPage } from './settings.tsx';
 import { AssistantPage, ThreadPage } from './thread.tsx';
 
 const PAGES: Partial<Record<Section['path'], () => JSX.Element>> = {
   '/assistant': AssistantPage,
+  '/projects': ProjectsPage,
   '/settings': SettingsPage,
 };
 
@@ -34,8 +36,26 @@ const threadRoute = createRoute({
   component: ThreadPage,
 });
 
+const projectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/projects/$projectId',
+  component: ProjectPage,
+});
+
+const projectThreadRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/projects/$projectId/$threadId',
+  component: ThreadPage,
+});
+
 export const router = createRouter({
-  routeTree: rootRoute.addChildren([indexRoute, ...sectionRoutes, threadRoute]),
+  routeTree: rootRoute.addChildren([
+    indexRoute,
+    ...sectionRoutes,
+    threadRoute,
+    projectRoute,
+    projectThreadRoute,
+  ]),
 });
 
 declare module '@tanstack/react-router' {

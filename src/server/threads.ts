@@ -21,6 +21,7 @@ import {
   type FormRequest,
   type PermissionRequest,
 } from './acp.ts';
+import { ProjectError, type Projects } from './projects.ts';
 import type { Sandboxes } from './sandbox.ts';
 import * as schema from './schema.ts';
 import { type Change, cap, finish, newTurn, readQuestions, type Turn, translate } from './translate.ts';
@@ -65,6 +66,7 @@ type Deps = {
   prefix: string;
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
+  projects?: Pick<Projects, 'source'>;
   idleMs?: number;
   stopMs?: number;
 };
@@ -94,6 +96,7 @@ export function createThreads({
   prefix,
   broadcast,
   claudeSignedIn,
+  projects,
   idleMs = IDLE_MS,
   stopMs = STOP_MS,
 }: Deps) {
@@ -145,6 +148,8 @@ export function createThreads({
     approvals: row.approvals,
     files: row.files,
     network: row.network,
+    projectId: row.projectId,
+    branch: row.branch,
     unread: row.unread,
     waiting: waiting.has(row.id),
     updatedAt: row.updatedAt.getTime(),
@@ -342,6 +347,16 @@ export function createThreads({
     await sb.remove(container);
     const login = await syncLogin(home);
     alive();
+    // A project thread's first sandbox starts from a clone of its branch. Later ones keep the workspace.
+    if (projects && row.projectId && row.branch && !row.sessionId) {
+      const { bundle, ...repo } = await projects.source(row.projectId, row.branch);
+      await sb.seed(container, work, bundle, {
+        branch: row.branch,
+        work: `fc/${row.id.slice(0, 8)}`,
+        ...repo,
+      });
+      alive();
+    }
     await sb.create(container, { home, workspace: work }, true, {
       readOnly: row.files === 'read_only',
       offline: row.network === 'offline',
@@ -585,6 +600,8 @@ export function createThreads({
     approvals?: unknown;
     files?: unknown;
     network?: unknown;
+    projectId?: unknown;
+    branch?: unknown;
   }): Promise<Thread> {
     const text = message(input.text);
     const { model, effort, approvals = 'ask', files = 'read_write', network = 'open' } = input;
@@ -595,12 +612,24 @@ export function createThreads({
     if (effort != null && (typeof effort !== 'string' || !VALUE.test(effort))) {
       throw new ThreadError(400, 'Pick a reasoning level.');
     }
+    const { projectId = null, branch = null } = input;
+    if (projectId !== null) {
+      if (typeof projectId !== 'string' || typeof branch !== 'string' || !projects) {
+        throw new ThreadError(400, 'Pick a project and a branch.');
+      }
+      // Checks both, long before a sandbox would find out.
+      await projects.source(projectId, branch).catch((error) => {
+        throw error instanceof ProjectError ? new ThreadError(error.status, error.message) : error;
+      });
+    }
     if (!(await claudeSignedIn())) throw new ThreadError(409, SIGN_IN);
     const row = db
       .insert(threads)
       .values({
         id: randomUUID(),
-        space: 'assistant',
+        space: projectId === null ? 'assistant' : 'projects',
+        projectId: projectId as string | null,
+        branch: projectId === null ? null : (branch as string),
         title: text.trim().split('\n', 1)[0]?.slice(0, 60) ?? 'New thread',
         model,
         effort: effort && effort !== 'default' ? effort : null,
@@ -665,14 +694,7 @@ export function createThreads({
     return { thread: toThread(row), items: [...items.values()] };
   }
 
-  const list = (): Thread[] =>
-    db
-      .select()
-      .from(threads)
-      .where(eq(threads.space, 'assistant'))
-      .orderBy(desc(threads.updatedAt))
-      .all()
-      .map(toThread);
+  const list = (): Thread[] => db.select().from(threads).orderBy(desc(threads.updatedAt)).all().map(toThread);
 
   // Asks Claude itself, in a throwaway sandbox. Later sessions keep the answer fresh.
   async function probe(): Promise<ThreadOptions> {

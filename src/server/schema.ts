@@ -53,6 +53,8 @@ export const threads = sqliteTable('threads', {
   unread: integer('unread', { mode: 'boolean' }).notNull().default(false),
   // The CLI's own session id, used to resume.
   sessionId: text('session_id'),
+  // The project branch the thread's clone started from. Null outside Projects.
+  branch: text('branch'),
   createdAt: createdAt(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
     .notNull()

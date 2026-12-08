@@ -2,12 +2,14 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { connectAcp } from '../src/server/acp.ts';
 import { COOKIE } from '../src/server/auth.ts';
 import { openDb } from '../src/server/db.ts';
+import { ProjectError } from '../src/server/projects.ts';
 import type { Sandboxes } from '../src/server/sandbox.ts';
+import { projects } from '../src/server/schema.ts';
 import { createApp, startServer } from '../src/server/server.ts';
 import { createThreads } from '../src/server/threads.ts';
 import { finish, newTurn, translate } from '../src/server/translate.ts';
@@ -92,6 +94,7 @@ function fakeSandboxes(
     proxy?: string;
     syncMs?: number;
     stuck?: string;
+    slowSeed?: boolean;
   } = {},
 ) {
   const delay = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -102,6 +105,7 @@ function fakeSandboxes(
   const replies: unknown[] = [];
   const log: string[] = [];
   const access: object[] = [];
+  const seeds: object[] = [];
   const sb = {
     syncLogin: async (home: string) => {
       if (opts.syncMs) await delay(opts.syncMs);
@@ -117,6 +121,14 @@ function fakeSandboxes(
     },
     start: async () => {},
     ensureProxy: async () => opts.proxy ?? '10.0.0.2',
+    // The helper that copies the repo runs under the thread's own container name.
+    seed: async (name: string, workspace: string, _bundle: unknown, repo: object) => {
+      seeds.push({ workspace, ...repo });
+      if (!opts.slowSeed) return;
+      containers.add(name);
+      await new Promise<void>((exit) => exits.set(name, exit));
+      throw new Error('the helper was removed');
+    },
     remove: async (name: string) => {
       if (opts.stuck === name) throw new Error('docker said no');
       if (opts.removeMs && containers.has(name)) await delay(opts.removeMs);
@@ -198,7 +210,7 @@ function fakeSandboxes(
       return { stdin, output, exited };
     },
   } as unknown as Sandboxes;
-  return { sb, opts, containers, volumes, calls, replies, log, access };
+  return { sb, opts, containers, volumes, calls, replies, log, access, seeds };
 }
 
 function setup(
@@ -214,6 +226,13 @@ function setup(
     prefix: 'test',
     broadcast: (message) => sent.push(structuredClone(message)),
     claudeSignedIn: async () => signedIn,
+    // One repo with one branch, `main`.
+    projects: {
+      source: async (_id: string, branch: string) => {
+        if (branch !== 'main') throw new ProjectError(400, 'That branch is not in the repo.');
+        return { bundle: () => Readable.from([]), format: 'sha1', name: 'Dev One', email: 'dev@example.com' };
+      },
+    },
     ...times,
   });
   threads.start();
@@ -581,6 +600,50 @@ describe('threads API', () => {
     expect(t.calls.map((c) => c.method)).toContain('session/resume');
     expect(t.access).toHaveLength(3);
     expect((await t.call('POST', '', { ...body, network: 'lan' })).status).toBe(400);
+  });
+
+  it("clones the project's branch into a project thread's workspace, once", async () => {
+    const first = setup();
+    first.db.db.insert(projects).values({ id: 'p1', name: 'repo', path: '/repo' }).run();
+    const body = { text: 'hi', model: 'haiku', approvals: 'full', projectId: 'p1' };
+    expect((await first.call('POST', '', { ...body, branch: 'nope' })).status).toBe(400);
+    expect((await first.call('POST', '', body)).status).toBe(400);
+
+    const res = await first.call('POST', '', { ...body, branch: 'main' });
+    const { id } = (await res.json()) as { id: string };
+    expect((await first.settled(id)).thread).toMatchObject({ projectId: 'p1', branch: 'main' });
+    const seeded = {
+      workspace: `test-thread-${id}-work`,
+      branch: 'main',
+      work: `fc/${id.slice(0, 8)}`,
+      format: 'sha1',
+      name: 'Dev One',
+      email: 'dev@example.com',
+    };
+    expect(first.seeds).toEqual([seeded]);
+
+    // A later sandbox for the same thread keeps the workspace the agent left.
+    const second = setup(fakeSandboxes(), first.db);
+    await second.call('POST', `/${id}/messages`, { text: 'again' });
+    await second.settled(id);
+    expect(second.seeds).toEqual([]);
+
+    // An Assistant thread has no repo.
+    await second.settled((await second.create()).id);
+    expect(second.seeds).toEqual([]);
+  });
+
+  it('stops a project thread while its repo is still being copied', async () => {
+    const t = setup(fakeSandboxes({ slowSeed: true }));
+    t.db.db.insert(projects).values({ id: 'p1', name: 'repo', path: '/repo' }).run();
+    const body = { text: 'hi', model: 'haiku', approvals: 'full', projectId: 'p1', branch: 'main' };
+    const { id } = (await (await t.call('POST', '', body)).json()) as { id: string };
+    await t.until(() => t.seeds.length === 1);
+    await t.call('POST', `/${id}/stop`);
+    const { thread, items } = await t.settled(id);
+    expect(thread.status).toBe('done');
+    expect(items.at(-1)).toMatchObject({ kind: 'notice', text: 'Stopped.' });
+    expect(t.containers.size).toBe(0);
   });
 
   it('stops a thread whose sandbox hangs while it starts', async () => {

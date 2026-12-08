@@ -9,6 +9,7 @@ import type { ServerMessage } from '../shared/types.ts';
 import { ensureHome, guard, loadToken, login } from './auth.ts';
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
+import { createProjects, type Projects, projectRoutes } from './projects.ts';
 import { createSandboxes } from './sandbox.ts';
 import { createSignIn, type SignIn, signInRoutes } from './signin.ts';
 import { createThreads, type Threads, threadRoutes } from './threads.ts';
@@ -16,13 +17,20 @@ import { attachWebSocket } from './ws.ts';
 
 const WEB_DIR = fileURLToPath(new URL('../../dist/web', import.meta.url));
 
-export function createApp(token: string, webDir: string | null, signIn?: SignIn, threads?: Threads) {
+export function createApp(
+  token: string,
+  webDir: string | null,
+  signIn?: SignIn,
+  threads?: Threads,
+  projects?: Projects,
+) {
   const app = new Hono();
   app.get('/api/login', login(token));
   app.use('*', guard(token));
   app.get('/api/health', (c) => c.json({ ok: true }));
   if (signIn) app.route('/api/signin', signInRoutes(signIn));
   if (threads) app.route('/api/threads', threadRoutes(threads));
+  if (projects) app.route('/api/projects', projectRoutes(projects));
   app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
   if (webDir) {
     app.use('/*', serveStatic({ root: webDir }));
@@ -38,8 +46,10 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
   const signIn = createSignIn(sandboxes, config.prefix, () => threads.loginChanged());
   // The WebSocket server exists only once the HTTP server listens.
   let broadcast: (message: ServerMessage) => void = () => {};
+  const projects = createProjects(db);
   const threads = createThreads({
     db,
+    projects,
     sb: sandboxes,
     prefix: config.prefix,
     broadcast: (message) => broadcast(message),
@@ -50,7 +60,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
     },
   });
   threads.start();
-  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null, signIn, threads);
+  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null, signIn, threads, projects);
 
   const server = await new Promise<Server>((resolve) => {
     const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>

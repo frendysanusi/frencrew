@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ServerMessage, Thread, ThreadDetail, TimelineItem } from '../shared/types.ts';
+import type { Project, ServerMessage, Thread, ThreadDetail, TimelineItem } from '../shared/types.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -26,11 +26,13 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 
 type Store = {
   threads: Thread[];
+  projects: Project[];
   // Timelines of the threads opened so far. `null` means the thread is gone.
   timelines: Record<string, TimelineItem[] | null>;
   // Why a thread could not be read, when it wasn't simply gone.
   loadError: string;
   loadThreads: () => Promise<void>;
+  loadProjects: () => Promise<void>;
   loadThread: (id: string) => Promise<void>;
   receive: (message: ServerMessage) => void;
 };
@@ -46,8 +48,12 @@ const upsert = <T extends { id: string }>(list: T[], item: T) =>
 
 export const useStore = create<Store>((set, get) => ({
   threads: [],
+  projects: [],
   timelines: {},
   loadError: '',
+  async loadProjects() {
+    set({ projects: await api<Project[]>('GET', '/api/projects') });
+  },
   async loadThreads() {
     listLoading = true;
     try {
@@ -124,8 +130,9 @@ export function connect() {
   if (socket) return;
   socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   socket.onopen = () => {
-    const { loadThreads, loadThread, timelines } = useStore.getState();
+    const { loadThreads, loadProjects, loadThread, timelines } = useStore.getState();
     void loadThreads();
+    void loadProjects();
     for (const id of Object.keys(timelines)) void loadThread(id);
   };
   socket.onmessage = (event) => useStore.getState().receive(JSON.parse(event.data) as ServerMessage);

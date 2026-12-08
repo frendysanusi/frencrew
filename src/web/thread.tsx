@@ -2,7 +2,14 @@ import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { Check, LoaderCircle, Square, Trash2, X } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Streamdown } from 'streamdown';
-import type { RequestAnswer, Thread, ThreadOptions, TimelineItem } from '../shared/types.ts';
+import type {
+  Branches,
+  Project,
+  RequestAnswer,
+  Thread,
+  ThreadOptions,
+  TimelineItem,
+} from '../shared/types.ts';
 import { api, useStore } from './client.ts';
 
 const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
@@ -105,9 +112,25 @@ function AccessPicker(props: {
 }
 
 export function AssistantPage() {
+  return <NewThread />;
+}
+
+export const threadLink = (thread: Pick<Thread, 'id' | 'projectId'>) =>
+  thread.projectId
+    ? ({
+        to: '/projects/$projectId/$threadId',
+        params: { projectId: thread.projectId, threadId: thread.id },
+      } as const)
+    : ({ to: '/assistant/$threadId', params: { threadId: thread.id } } as const);
+
+// The form that starts a conversation: in the Assistant, or on a branch of a project.
+export function NewThread({ project }: { project?: Project }) {
   const navigate = useNavigate();
+  const [branches, setBranches] = useState<Branches | null>(null);
+  const [branch, setBranch] = useState('');
   const [options, setOptions] = useState<ThreadOptions | null>(null);
   const [error, setError] = useState('');
+  const [branchError, setBranchError] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [approvals, setApprovals] = useState<Thread['approvals']>('ask');
@@ -117,6 +140,19 @@ export function AssistantPage() {
   useEffect(() => {
     api<ThreadOptions>('GET', '/api/threads/options').then(setOptions, (e: Error) => setError(e.message));
   }, []);
+  // Keyed by the id: the project object is replaced whenever the list is read again.
+  const projectId = project?.id;
+  useEffect(() => {
+    if (!projectId) return;
+    api<Branches>('GET', `/api/projects/${projectId}/branches`).then(
+      (found) => {
+        setBranches(found);
+        setBranch(found.current ?? found.branches[0] ?? '');
+      },
+      (e: Error) => setBranchError(e.message),
+    );
+  }, [projectId]);
+  const empty = branches?.branches.length === 0;
 
   const start = async (text: string) => {
     const thread = await api<Thread>('POST', '/api/threads', {
@@ -126,17 +162,32 @@ export function AssistantPage() {
       approvals,
       files,
       network,
+      ...(project && { projectId: project.id, branch }),
     });
-    await navigate({ to: '/assistant/$threadId', params: { threadId: thread.id } });
+    await navigate(threadLink(thread));
   };
 
   return (
     <div className="mx-auto flex h-full max-w-3xl flex-col justify-center gap-4 p-8">
-      <h1 className="text-lg font-semibold">New conversation</h1>
+      <h1 className="text-lg font-semibold">{project ? project.name : 'New conversation'}</h1>
       <p className="text-sm text-muted-foreground">
-        Claude works in its own sandbox with an empty workspace. With Ask first, it asks before it changes or
-        runs anything.
+        {project ? (
+          <>
+            Claude works on a copy of the branch you pick, at its last commit, inside its own sandbox.{' '}
+            <span className="break-all font-mono text-xs">{project.path}</span> is never changed, and files
+            you have not committed are not copied.
+          </>
+        ) : (
+          'Claude works in its own sandbox with an empty workspace.'
+        )}{' '}
+        With Ask first, it asks before it changes or runs anything.
       </p>
+      {branchError && <p className="text-sm text-red-600">{branchError}</p>}
+      {empty && (
+        <p className="text-sm text-red-600">
+          This repo has no branch with a commit yet. Commit something first.
+        </p>
+      )}
       {error && (
         <p className="text-sm text-red-600">
           {error}{' '}
@@ -145,9 +196,29 @@ export function AssistantPage() {
           </Link>
         </p>
       )}
-      <Composer placeholder="Ask Claude anything" autoFocus disabled={!options} onSend={start}>
+      <Composer
+        placeholder={project ? 'What should Claude do in this repo?' : 'Ask Claude anything'}
+        autoFocus
+        disabled={!options || (!!project && !branch)}
+        onSend={start}
+      >
         {options ? (
           <>
+            {project && branches && !empty && (
+              <select
+                aria-label="Branch"
+                title="The branch Claude starts from. Its work goes on a new branch inside the sandbox."
+                className={`${field} max-w-48`}
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+              >
+                {branches.branches.map((name) => (
+                  <option key={name} value={name}>
+                    Branch: {name}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               aria-label="Model"
               className={field}
@@ -434,6 +505,7 @@ export function ThreadPage() {
   const { threadId } = useParams({ strict: false }) as { threadId: string };
   const navigate = useNavigate();
   const thread = useStore((s) => s.threads.find((t) => t.id === threadId));
+  const project = useStore((s) => s.projects.find((p) => p.id === thread?.projectId));
   const items = useStore((s) => s.timelines[threadId]);
   const loadError = useStore((s) => s.loadError);
   const loadThread = useStore((s) => s.loadThread);
@@ -474,7 +546,11 @@ export function ThreadPage() {
   const remove = async () => {
     if (!confirm('Delete this conversation and its sandbox? This cannot be undone.')) return;
     await api('DELETE', `/api/threads/${threadId}`);
-    await navigate({ to: '/assistant' });
+    await navigate(
+      thread?.projectId
+        ? { to: '/projects/$projectId', params: { projectId: thread.projectId } }
+        : { to: '/assistant' },
+    );
   };
   const send = async (text: string) => {
     await api('POST', `/api/threads/${threadId}/messages`, { text });
@@ -489,6 +565,8 @@ export function ThreadPage() {
           <span className="shrink-[3] truncate text-xs text-muted-foreground">
             {thread &&
               [
+                thread.projectId && (project?.name ?? 'project'),
+                thread.branch && `from ${thread.branch}`,
                 thread.model,
                 thread.effort && `${thread.effort} reasoning`,
                 thread.files === 'read_only' && 'read-only',

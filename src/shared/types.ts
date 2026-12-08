@@ -30,6 +30,9 @@ export type Thread = {
   // Fixed when the thread is created, and enforced by its sandbox.
   files: 'read_write' | 'read_only';
   network: 'open' | 'offline';
+  // Set for a Projects thread: the repo it works on and the branch its clone started from.
+  projectId: string | null;
+  branch: string | null;
   unread: boolean;
   // Its turn can't start until one of the sandboxes is free.
   waiting: boolean;
@@ -82,3 +85,8 @@ export type Choice = { value: string; name: string; description?: string };
 export type ThreadOptions = { models: Choice[]; efforts: Choice[] };
 
 export type ThreadDetail = { thread: Thread; items: TimelineItem[] };
+
+export type Project = { id: string; name: string; path: string };
+
+// A project's local branches. `current` is the one checked out, if any.
+export type Branches = { branches: string[]; current: string | null };
