@@ -81,6 +81,7 @@ afterAll(async () => {
     `${PREFIX}-home2`,
     `${PREFIX}-home3`,
     `${PREFIX}-home4`,
+    `${PREFIX}-home5`,
     `${PREFIX}-work4`,
     `${PREFIX}-work5`,
     `${PREFIX}-work6`,
@@ -392,6 +393,53 @@ describe('repo seeding', () => {
     await sb.remove(helper);
     expect(await failed).toBe(true);
     expect((await docker.listContainers({ all: true, filters: { name: [helper] } })).length).toBe(0);
+  }, 120_000);
+});
+
+describe('terminal', () => {
+  const name = `${PREFIX}-term`;
+  const tmux = (what: string) => sb.exec(name, ['sh', '-c', `tmux -u -f /dev/null ${what}`]);
+
+  it('runs a program that browsers can show, leave and come back to', async () => {
+    await sb.create(name, { home: `${PREFIX}-home5`, workspace: `${PREFIX}-work8` });
+    await sb.start(name);
+    expect(await sb.terminalRuns(name)).toBe(false);
+    await sb.startTerminal(name, ['sh', '-c', 'pwd; exec cat'], { cols: 80, rows: 24 });
+    expect(await sb.terminalRuns(name)).toBe(true);
+
+    const first = await sb.viewTerminal(name, { cols: 90, rows: 20 });
+    let shown = '';
+    first.stream.on('data', (chunk) => (shown += chunk));
+    first.stream.write('typed by the browser\r');
+    const until = async (what: () => boolean | Promise<boolean>) => {
+      for (let i = 0; i < 100 && !(await what()); i++) await new Promise((r) => setTimeout(r, 100));
+      expect(await what()).toBe(true);
+    };
+    await until(() => shown.includes('/workspace') && shown.includes('typed by the browser'));
+    await first.resize(101, 31);
+    await until(
+      async () =>
+        (await tmux("display -p -t main '#{window_width}x#{window_height}'")).output.trim() === '101x31',
+    );
+
+    // A view that leaves is gone inside the container too, and the program goes on.
+    const second = await sb.viewTerminal(name, { cols: 90, rows: 20 });
+    await until(async () => (await tmux('list-clients')).output.trim().split('\n').length === 2);
+    await first.leave();
+    await second.leave();
+    expect((await tmux('list-clients')).output.trim()).toBe('');
+    expect((await sb.exec(name, ['sh', '-c', 'ls /tmp | grep -c view- || true'])).output.trim()).toBe('0');
+    expect(await sb.terminalRuns(name)).toBe(true);
+
+    // The next view sees what is on the screen.
+    const third = await sb.viewTerminal(name, { cols: 90, rows: 20 });
+    let again = '';
+    third.stream.on('data', (chunk) => (again += chunk));
+    await until(() => again.includes('typed by the browser'));
+    await third.leave();
+
+    await sb.endTerminal(name);
+    expect(await sb.terminalRuns(name)).toBe(false);
   }, 120_000);
 });
 

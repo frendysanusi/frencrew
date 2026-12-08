@@ -69,6 +69,8 @@ Throwaway checks of the risky parts, run 2026-12-06 on Linux (Docker 29.1.3, 8 C
 - Launch the terminal with the thread's settings: `claude --resume <id> --permission-mode default` for Ask first (the terminal UI also defaults to `auto`).
 - Codex: put `check_for_update_on_startup = false` at the top level of `config.toml`, or the terminal opens on an update prompt.
 - Claude asks "trust this folder?" once per workspace in the terminal UI.
+- As built (Claude): the terminal is a tmux session in a fresh sandbox for the thread, shown over a WebSocket. The chat adapter is not running while it is open, and the next chat message resumes the session.
+- Each thread has its own home, so Claude's first-run screens (theme, security notes, trust this folder) show once per thread.
 - Codex keeps a shared `codex app-server` daemon and allows one writer per session. The terminal must quit cleanly (`/quit`) before chat resumes; a killed terminal leaves the session locked until the daemon restarts.
 
 ## S8: Network

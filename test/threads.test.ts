@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { PassThrough, Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
 import { connectAcp } from '../src/server/acp.ts';
 import { COOKIE } from '../src/server/auth.ts';
 import { openDb } from '../src/server/db.ts';
@@ -12,7 +13,7 @@ import { ProjectError } from '../src/server/projects.ts';
 import type { Sandboxes } from '../src/server/sandbox.ts';
 import { projects } from '../src/server/schema.ts';
 import { createApp, startServer } from '../src/server/server.ts';
-import { createThreads, fileName } from '../src/server/threads.ts';
+import { createThreads, fileName, terminalSize } from '../src/server/threads.ts';
 import { finish, newTurn, translate } from '../src/server/translate.ts';
 import type { ServerMessage, ThreadDetail, TimelineItem } from '../src/shared/types.ts';
 
@@ -97,6 +98,10 @@ function fakeSandboxes(
     stuck?: string;
     slowSeed?: boolean;
     slowAttach?: boolean;
+    // The terminal's tmux session has ended by itself.
+    terminalOver?: boolean;
+    // How long the terminal takes to start, to show, and to say whether it still runs.
+    terminalMs?: number;
   } = {},
 ) {
   const delay = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -108,6 +113,14 @@ function fakeSandboxes(
   const log: string[] = [];
   const access: object[] = [];
   const seeds: object[] = [];
+  // What each view of a terminal was sent, and the sizes it was given.
+  const views: {
+    stream: PassThrough;
+    typed: string[];
+    sizes: string[];
+    left: boolean;
+    print: (text: string) => void;
+  }[] = [];
   const attached: { helper: string; workspace: string; name: string; content: string }[] = [];
   const sb = {
     syncLogin: async (home: string) => {
@@ -145,6 +158,42 @@ function fakeSandboxes(
       await new Promise<void>((exit) => exits.set(helper, exit));
       throw new Error('the helper was removed');
     },
+    startTerminal: async (name: string, cmd: string[], size: { cols: number; rows: number }) => {
+      if (opts.terminalMs) await delay(opts.terminalMs);
+      if (!containers.has(name)) throw new Error('no such container');
+      log.push(`terminal ${size.cols}x${size.rows} ${cmd.join(' ')}`);
+    },
+    viewTerminal: async (_name: string, size: { cols: number; rows: number }) => {
+      if (opts.terminalMs) await delay(opts.terminalMs);
+      const typed: string[] = [];
+      const stream = new PassThrough();
+      const write = stream.write.bind(stream);
+      // What the browser types goes to the terminal, and `print` is what the terminal shows.
+      Object.assign(stream, { write: (data: Buffer) => typed.push(String(data)) > 0 });
+      const view = {
+        stream,
+        typed,
+        sizes: [`${size.cols}x${size.rows}`],
+        left: false,
+        print: (text: string) => void write(text),
+      };
+      views.push(view);
+      return {
+        stream,
+        resize: async (cols: number, rows: number) => void view.sizes.push(`${cols}x${rows}`),
+        leave: async () => {
+          stream.destroy();
+          view.left = true;
+        },
+      };
+    },
+    // Answers for the moment it was asked, however long the answer takes.
+    terminalRuns: async () => {
+      const over = opts.terminalOver;
+      if (opts.terminalMs) await delay(opts.terminalMs);
+      return !over;
+    },
+    endTerminal: async () => void log.push('terminal ended'),
     remove: async (name: string) => {
       if (opts.stuck === name) throw new Error('docker said no');
       if (opts.removeMs && containers.has(name)) await delay(opts.removeMs);
@@ -226,7 +275,7 @@ function fakeSandboxes(
       return { stdin, output, exited };
     },
   } as unknown as Sandboxes;
-  return { sb, opts, containers, volumes, calls, replies, log, access, seeds, attached };
+  return { sb, opts, containers, volumes, calls, replies, log, access, seeds, attached, views };
 }
 
 function setup(
@@ -304,7 +353,22 @@ function setup(
     (await detail(id)).items.flatMap((i) =>
       i.kind === 'user' ? [`${i.text}${i.state ? ` (${i.state})` : ''}`] : [],
     );
-  return { ...fake, db, sent, call, detail, settled, create, prompts, until, users, card, upload, waiting };
+  return {
+    ...fake,
+    db,
+    sent,
+    threads,
+    call,
+    detail,
+    settled,
+    create,
+    prompts,
+    until,
+    users,
+    card,
+    upload,
+    waiting,
+  };
 }
 
 describe('translate', () => {
@@ -1015,6 +1079,164 @@ describe('threads API', () => {
         headers: { cookie: `${COOKIE}=${server.token}` },
       });
       expect(res.status).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('hands the session to a terminal and back to chat', async () => {
+    const t = setup();
+    const { id } = await t.create('HANG');
+    await t.until(() => t.prompts() === 1);
+    const busy = await t.call('POST', `/${id}/terminal`, {});
+    expect([busy.status, await busy.json()]).toEqual([409, { error: 'Wait until Claude has finished.' }]);
+    await t.call('POST', `/${id}/stop`);
+    await t.settled(id);
+
+    expect((await t.call('POST', `/${id}/terminal`, { cols: 100, rows: 30 })).status).toBe(204);
+    const { thread, items } = await t.detail(id);
+    expect(thread).toMatchObject({ terminal: true, status: 'done' });
+    expect(items.at(-1)).toMatchObject({ kind: 'notice', text: 'Terminal session' });
+    expect(t.log.at(-1)).toMatch(
+      /^terminal 100x30 claude --resume 00000000-0000-0000-0000-000000000000 --permission-mode bypassPermissions --model haiku/,
+    );
+    // The adapter is gone: only the terminal drives the session.
+    expect(t.containers.size).toBe(1);
+
+    const refused = await t.call('POST', `/${id}/messages`, { text: 'hi' });
+    expect([refused.status, await refused.json()]).toEqual([409, { error: 'Close the terminal first.' }]);
+    expect((await t.call('POST', `/${id}/terminal`, {})).status).toBe(204);
+
+    expect((await t.call('DELETE', `/${id}/terminal`)).status).toBe(204);
+    expect(t.log.filter((l) => l.startsWith('terminal')).at(-1)).toBe('terminal ended');
+    expect((await t.detail(id)).thread.terminal).toBe(false);
+    await t.call('POST', `/${id}/messages`, { text: 'back in chat' });
+    expect((await t.settled(id)).thread.status).toBe('done');
+    expect(t.calls.filter((c) => c.method === 'session/resume')).toHaveLength(1);
+    expect(t.prompts()).toBe(2);
+  });
+
+  it('closes a terminal that Claude left, or that nobody has looked at for a while', async () => {
+    const t = setup(undefined, undefined, true, { idleMs: 40 });
+    const { id } = await t.create();
+    await t.settled(id);
+    const open = async () => (await t.detail(id)).thread.terminal;
+
+    await t.call('POST', `/${id}/terminal`, {});
+    const view = await t.threads.attachTerminal(id, { cols: 80, rows: 24 });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(await open()).toBe(true);
+    // The browser goes away, and the terminal waits for it a while.
+    await view.detach();
+    expect(await open()).toBe(true);
+    await t.until(async () => !(await open()));
+    // Then the sandbox idles out like any other.
+    await t.until(() => t.containers.size === 0);
+
+    await t.call('POST', `/${id}/terminal`, {});
+    const second = await t.threads.attachTerminal(id, { cols: 80, rows: 24 });
+    t.opts.terminalOver = true;
+    second.stream.destroy();
+    await t.until(async () => !(await open()));
+    await expect(t.threads.attachTerminal(id, { cols: 80, rows: 24 })).rejects.toThrow(
+      'The terminal is not open.',
+    );
+  });
+
+  it('leaves nothing running when a terminal is closed while it starts', async () => {
+    const t = setup(fakeSandboxes({ terminalMs: 40 }));
+    const { id } = await t.create();
+    await t.settled(id);
+    const opening = t.call('POST', `/${id}/terminal`, {});
+    await t.until(async () => (await t.detail(id)).thread.terminal);
+    expect((await t.call('DELETE', `/${id}/terminal`)).status).toBe(204);
+    // By now it has started and been ended again, in that order.
+    expect(t.log.filter((l) => l.startsWith('terminal'))).toEqual([
+      expect.stringMatching(/^terminal 80x24/),
+      'terminal ended',
+    ]);
+    expect((await opening).status).toBe(204);
+    expect((await t.detail(id)).thread.terminal).toBe(false);
+    expect((await t.detail(id)).items.filter((i) => i.kind === 'notice')).toEqual([]);
+  });
+
+  it('does not let a view of an earlier terminal close the next one', async () => {
+    const t = setup(fakeSandboxes({ terminalMs: 30 }));
+    const { id } = await t.create();
+    await t.settled(id);
+    await t.call('POST', `/${id}/terminal`, {});
+    const view = await t.threads.attachTerminal(id, { cols: 80, rows: 24 });
+    // The view leaves a terminal that has just ended. Before it learns that, a new one is opened.
+    t.opts.terminalOver = true;
+    const leaving = view.detach();
+    await t.call('DELETE', `/${id}/terminal`);
+    t.opts.terminalOver = false;
+    await t.call('POST', `/${id}/terminal`, {});
+    await leaving;
+    expect(t.views[0]?.left).toBe(true);
+    expect((await t.detail(id)).thread.terminal).toBe(true);
+  });
+
+  it('keeps a terminal size within what a screen can be', () => {
+    expect(terminalSize({ cols: '120', rows: 40.9 })).toEqual({ cols: 120, rows: 40 });
+    expect(terminalSize({ cols: 100000, rows: -1 })).toEqual({ cols: 80, rows: 24 });
+    expect(terminalSize({ cols: 'x; rm' })).toEqual({ cols: 80, rows: 24 });
+  });
+
+  it('carries keystrokes, output and sizes between a browser and the terminal', async () => {
+    // Slow to show, so the first keystrokes and the first resize arrive before it is ready.
+    const fake = fakeSandboxes({ terminalMs: 30 });
+    Object.assign(fake.sb, {
+      loginVolume: 'test-login',
+      imageState: () => 'ready',
+      ensureImage: async () => 'img',
+      exec: async (_name: string, cmd: string[]) => ({
+        code: 0,
+        output: cmd.includes('status') ? '{"loggedIn": true}' : '',
+      }),
+    });
+    const home = mkdtempSync(join(tmpdir(), 'frencrew-start-'));
+    const server = await startServer({ home, port: 0, prefix: 'test', webPort: null }, fake.sb);
+    const host = `127.0.0.1:${server.port}`;
+    const headers = { cookie: `${COOKIE}=${server.token}`, 'content-type': 'application/json' };
+    const post = (path: string, body: object) =>
+      fetch(`http://${host}/api/threads${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    const socket = (path: string, cookie = headers.cookie) =>
+      new Promise<{ ws: WebSocket; code?: number }>((resolve) => {
+        const ws = new WebSocket(`ws://${host}${path}`, { headers: { cookie } });
+        ws.on('open', () => resolve({ ws }));
+        ws.on('unexpected-response', (_req, res) => resolve({ ws, code: res.statusCode }));
+      });
+    try {
+      const created = await post('', { text: 'hi', model: 'haiku', approvals: 'full' });
+      const { id } = (await created.json()) as { id: string };
+      const status = async () =>
+        ((await (await fetch(`http://${host}/api/threads/${id}`, { headers })).json()) as ThreadDetail)
+          .thread;
+      while ((await status()).status === 'working') await new Promise((r) => setTimeout(r, 5));
+
+      // Not open yet, and never without the login.
+      const early = await socket(`/ws/terminal/${id}`);
+      expect(await new Promise((r) => early.ws.on('close', r))).toBe(4404);
+      expect((await post(`/${id}/terminal`, {})).status).toBe(204);
+      expect((await socket(`/ws/terminal/${id}`, 'frencrew_token=wrong')).code).toBe(401);
+
+      const { ws } = await socket(`/ws/terminal/${id}?cols=90&rows=20`);
+      const shown: string[] = [];
+      ws.on('message', (data) => shown.push(String(data)));
+      ws.send(Buffer.from('ls\r'));
+      ws.send(JSON.stringify({ cols: 120, rows: 40 }));
+      const until = async (what: () => boolean) => {
+        for (let i = 0; i < 400 && !what(); i++) await new Promise((r) => setTimeout(r, 5));
+        expect(what()).toBe(true);
+      };
+      await until(() => fake.views[0]?.sizes.length === 2 && fake.views[0].typed.length === 1);
+      expect(fake.views[0]).toMatchObject({ typed: ['ls\r'], sizes: ['90x20', '120x40'] });
+      fake.views[0]?.print('file.txt');
+      await until(() => shown.join('') === 'file.txt');
+      ws.close();
+      await until(() => fake.views[0]?.stream.destroyed === true);
+      expect((await status()).terminal).toBe(true);
     } finally {
       await server.close();
     }

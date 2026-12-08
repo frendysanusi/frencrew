@@ -36,6 +36,8 @@ export type Thread = {
   unread: boolean;
   // Its turn can't start until one of the sandboxes is free.
   waiting: boolean;
+  // The terminal drives the session: chat is paused until it is closed.
+  terminal: boolean;
   updatedAt: number;
 };
 

@@ -64,6 +64,7 @@ export class ThreadError extends Error {
 }
 
 type Row = typeof threads.$inferSelect;
+type Terminal = { viewers: number; timer?: NodeJS.Timeout; ready?: Promise<void> };
 type UserItem = Extract<TimelineItem, { kind: 'user' }>;
 // An uploaded file, waiting on disk for the turn of the message it belongs to.
 type Staged = { name: string; path: string; size: number };
@@ -130,6 +131,10 @@ export function createThreads({
 }: Deps) {
   const sessions = new Map<string, Live>();
   const staged = new Map<string, Staged>();
+  // Threads whose session the terminal drives: how many browsers show it, and the timer
+  // that closes one nobody shows.
+  // `ready` settles once its tmux session runs, or could not be started.
+  const terminals = new Map<string, Terminal>();
   // Uploads still on their way in.
   let arriving = 0;
   // Items of the running turn, per thread. They are saved when they complete.
@@ -183,9 +188,12 @@ export function createThreads({
     branch: row.branch,
     unread: row.unread,
     waiting: waiting.has(row.id),
+    terminal: terminals.has(row.id),
     updatedAt: row.updatedAt.getTime(),
   });
   const busy = (id: string) => (pending.get(id) ?? 0) > 0;
+  // A sandbox with a turn running or a terminal open is not taken away.
+  const inUse = (id: string) => busy(id) || terminals.has(id);
   const stopCount = (id: string) => generation.get(id) ?? 0;
 
   function announce(id: string) {
@@ -369,7 +377,8 @@ export function createThreads({
     }
   }
 
-  async function launch(row: Row, aborted: () => boolean): Promise<Live> {
+  // A fresh sandbox for the thread, with nothing running in it yet.
+  async function boot(row: Row, aborted: () => boolean) {
     const { container, home, work } = names(row.id);
     const alive = () => {
       if (gone(row.id)) throw new Error('The thread was deleted.');
@@ -396,6 +405,11 @@ export function createThreads({
     await sb.start(container);
     const proxy = row.network === 'offline' ? await sb.ensureProxy() : undefined;
     alive();
+    return { container, login, proxy, alive };
+  }
+
+  async function launch(row: Row, aborted: () => boolean): Promise<Live> {
+    const { container, login, proxy, alive } = await boot(row, aborted);
     const acp = await connect(container, {
       onUpdate: (update) => {
         const turn = turns.get(row.id);
@@ -454,16 +468,16 @@ export function createThreads({
     for (const wake of [...waiting.values()]) wake();
   }
 
-  const retireIfIdle = (id: string) => (busy(id) || !holders.has(id) ? undefined : retire(id));
+  const retireIfIdle = (id: string) => (inUse(id) || !holders.has(id) ? undefined : retire(id));
 
   // At most MAX_SANDBOXES run. An idle one makes room, and if all are working the thread waits.
   async function takeSlot(id: string, aborted: () => boolean) {
     while (!holders.has(id) && holders.size >= MAX_SANDBOXES) {
       if (gone(id) || aborted()) throw new Stopped();
-      const idle = [...holders].filter(([other]) => !busy(other)).sort((a, b) => a[1] - b[1])[0];
+      const idle = [...holders].filter(([other]) => !inUse(other)).sort((a, b) => a[1] - b[1])[0];
       if (idle) {
         await enqueue(idle[0], () => retireIfIdle(idle[0]));
-        if (holders.has(idle[0]) && !busy(idle[0])) {
+        if (holders.has(idle[0]) && !inUse(idle[0])) {
           throw new Error('Docker could not remove an idle sandbox to make room.');
         }
         continue;
@@ -555,6 +569,11 @@ export function createThreads({
     if (left > 0) return;
     pending.delete(id);
     update(id, { status: failed.delete(id) ? 'failed' : 'done', unread: true });
+    rest(id);
+  }
+
+  // The thread's sandbox has nothing to do from now on, and is ended if that lasts.
+  function rest(id: string) {
     if (!holders.has(id)) return;
     holders.set(id, Date.now());
     const timer = setTimeout(() => enqueue(id, () => retireIfIdle(id)), idleMs);
@@ -762,13 +781,105 @@ export function createThreads({
     need(id);
     const body = message(text);
     if (deleted.has(id)) throw new ThreadError(404, 'No such thread.');
+    if (terminals.has(id)) throw new ThreadError(409, 'Close the terminal first.');
     run(id, body, attachments(files));
+  }
+
+  // Hands the thread's session to the real terminal UI, in a fresh sandbox, until it is closed.
+  async function openTerminal(id: string, size: { cols: number; rows: number }) {
+    const row = need(id);
+    if (terminals.has(id)) return;
+    if (busy(id)) throw new ThreadError(409, 'Wait until Claude has finished.');
+    if (!row.sessionId) throw new ThreadError(409, 'Send a message first.');
+    const terminal: Terminal = { viewers: 0 };
+    // Set before anything is awaited: from here on, chat messages are refused.
+    terminals.set(id, terminal);
+    clearTimeout(idleTimers.get(id));
+    announce(id);
+    const closed = () => terminals.get(id) !== terminal;
+    let failure: unknown;
+    terminal.ready = enqueue(id, async () => {
+      try {
+        await killing.get(id);
+        await takeSlot(id, closed);
+        sessions.delete(id);
+        const { container } = await boot(row, closed);
+        const claude = ['claude', '--resume', row.sessionId as string];
+        claude.push('--permission-mode', MODE[row.approvals], '--model', row.model);
+        if (row.effort) claude.push('--effort', row.effort);
+        await sb.startTerminal(container, claude, size);
+        if (closed()) throw new Stopped();
+        add(id, { id: randomUUID(), kind: 'notice', text: 'Terminal session' });
+        unwatched(id, terminal);
+      } catch (error) {
+        failure = error;
+      }
+    });
+    await terminal.ready;
+    // Closed while it was starting: whoever closed it has cleaned up.
+    if (!failure || closed()) return;
+    terminals.delete(id);
+    await retire(id).catch(() => {});
+    announce(id);
+    throw failure;
+  }
+
+  // A terminal no browser shows is closed after a while, like an idle sandbox.
+  function unwatched(id: string, terminal: Terminal) {
+    if (terminals.get(id) !== terminal || terminal.viewers > 0) return;
+    clearTimeout(terminal.timer);
+    terminal.timer = setTimeout(() => void closeTerminal(id, terminal), idleMs);
+    terminal.timer.unref();
+  }
+
+  // Ends the terminal, and with it whatever Claude was doing there. Chat drives the session again.
+  // `only` limits it to one terminal, for a caller that may have outlived the one it knew.
+  async function closeTerminal(id: string, only?: Terminal) {
+    const terminal = terminals.get(id);
+    if (!terminal || (only && terminal !== only)) return;
+    clearTimeout(terminal.timer);
+    terminals.delete(id);
+    // One that is still starting gives up, even while it waits for a sandbox, and is over before this returns.
+    waiting.get(id)?.();
+    await terminal.ready;
+    const { container, home } = names(id);
+    await sb.endTerminal(container);
+    await syncLogin(home).catch(() => {});
+    if (gone(id) || terminals.has(id)) return;
+    rest(id);
+    announce(id);
+  }
+
+  // Shows the thread's terminal to one more browser. `detach` is called when that browser leaves.
+  async function attachTerminal(id: string, size: { cols: number; rows: number }) {
+    const terminal = find(id) && terminals.get(id);
+    // A browser shows the view as soon as the terminal is asked for, which is before it runs.
+    await terminal?.ready;
+    if (!terminal || terminals.get(id) !== terminal) throw new ThreadError(404, 'The terminal is not open.');
+    const { container } = names(id);
+    const view = await sb.viewTerminal(container, size);
+    terminal.viewers++;
+    clearTimeout(terminal.timer);
+    let attached = true;
+    const detach = async () => {
+      if (!attached) return;
+      attached = false;
+      terminal.viewers--;
+      await view.leave();
+      // The view also ends when Claude exits, and then the terminal is over.
+      if (await sb.terminalRuns(container)) unwatched(id, terminal);
+      else await closeTerminal(id, terminal);
+    };
+    view.stream.on('close', () => void detach());
+    return { stream: view.stream, resize: view.resize, detach };
   }
 
   async function remove(id: string) {
     need(id);
     const { container, home, work } = names(id);
     deleted.add(id);
+    clearTimeout(terminals.get(id)?.timer);
+    terminals.delete(id);
     try {
       sessions.delete(id);
       waiting.get(id)?.();
@@ -879,6 +990,8 @@ export function createThreads({
   async function close() {
     stopped = true;
     sessions.clear();
+    for (const terminal of terminals.values()) clearTimeout(terminal.timer);
+    terminals.clear();
     for (const timer of idleTimers.values()) clearTimeout(timer);
     for (const wake of [...waiting.values()]) wake();
     for (const id of asks.keys()) closeAsks(id);
@@ -898,6 +1011,9 @@ export function createThreads({
     markRead,
     respond,
     setApprovals,
+    openTerminal,
+    closeTerminal,
+    attachTerminal,
     remove,
     loginChanged,
     start,
@@ -906,6 +1022,15 @@ export function createThreads({
 }
 
 export type Threads = ReturnType<typeof createThreads>;
+
+// A terminal's size as the browser gives it, kept within what a screen can be.
+export function terminalSize(given: { cols?: unknown; rows?: unknown }) {
+  const within = (value: unknown, usual: number) => {
+    const n = Math.floor(Number(value));
+    return n >= 2 && n <= 500 ? n : usual;
+  };
+  return { cols: within(given.cols, 80), rows: within(given.rows, 24) };
+}
 
 export function threadRoutes(t: Threads) {
   return new Hono()
@@ -923,6 +1048,15 @@ export function threadRoutes(t: Threads) {
       const { text, attachments } = await c.req.json().catch(() => ({}));
       t.send(c.req.param('id'), text, attachments);
       return c.body(null, 202);
+    })
+    .post('/:id/terminal', async (c) => {
+      await t.openTerminal(c.req.param('id'), terminalSize(await c.req.json().catch(() => ({}))));
+      return c.body(null, 204);
+    })
+    .delete('/:id/terminal', async (c) => {
+      t.get(c.req.param('id'));
+      await t.closeTerminal(c.req.param('id'));
+      return c.body(null, 204);
     })
     .post('/:id/stop', (c) => {
       t.stop(c.req.param('id'));
