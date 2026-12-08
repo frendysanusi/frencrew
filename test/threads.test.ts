@@ -89,6 +89,7 @@ function fakeSandboxes(
     cancelMs?: number;
     removeMs?: number;
     refuseMode?: boolean;
+    proxy?: string;
     syncMs?: number;
     stuck?: string;
   } = {},
@@ -100,6 +101,7 @@ function fakeSandboxes(
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const replies: unknown[] = [];
   const log: string[] = [];
+  const access: object[] = [];
   const sb = {
     syncLogin: async (home: string) => {
       if (opts.syncMs) await delay(opts.syncMs);
@@ -107,12 +109,14 @@ function fakeSandboxes(
       volumes.add(home);
       return false;
     },
-    create: async (name: string, v: { home: string; workspace?: string }) => {
+    create: async (name: string, v: { home: string; workspace?: string }, _thread: boolean, a: object) => {
       if (containers.has(name)) throw new Error('name in use');
+      access.push(a);
       containers.add(name);
       if (v.workspace) volumes.add(v.workspace);
     },
     start: async () => {},
+    ensureProxy: async () => opts.proxy ?? '10.0.0.2',
     remove: async (name: string) => {
       if (opts.stuck === name) throw new Error('docker said no');
       if (opts.removeMs && containers.has(name)) await delay(opts.removeMs);
@@ -194,7 +198,7 @@ function fakeSandboxes(
       return { stdin, output, exited };
     },
   } as unknown as Sandboxes;
-  return { sb, opts, containers, volumes, calls, replies, log };
+  return { sb, opts, containers, volumes, calls, replies, log, access };
 }
 
 function setup(
@@ -555,6 +559,28 @@ describe('threads API', () => {
     expect(thread.status).toBe('done');
     expect(t.replies).toEqual([{ outcome: { outcome: 'cancelled' } }]);
     expect(items.find((i) => i.id === card.id)).toMatchObject({ answer: 'No answer' });
+  });
+
+  it('gives the sandbox the files and network settings chosen at creation', async () => {
+    const t = setup();
+    const body = { text: 'hi', model: 'haiku', approvals: 'full' };
+    const res = await t.call('POST', '', { ...body, files: 'read_only', network: 'offline' });
+    const { id } = (await res.json()) as { id: string };
+    const { thread } = await t.settled(id);
+    expect(thread).toMatchObject({ files: 'read_only', network: 'offline' });
+    expect(t.access).toEqual([{ readOnly: true, offline: true }]);
+
+    await t.settled((await t.create()).id);
+    expect(t.access.at(-1)).toEqual({ readOnly: false, offline: false });
+    expect((await t.call('POST', '', { ...body, files: 'some' })).status).toBe(400);
+
+    // The offline proxy came back at another address: the sandbox's rules point at the old one.
+    t.opts.proxy = '10.0.0.9';
+    await t.call('POST', `/${id}/messages`, { text: 'again' });
+    await t.settled(id);
+    expect(t.calls.map((c) => c.method)).toContain('session/resume');
+    expect(t.access).toHaveLength(3);
+    expect((await t.call('POST', '', { ...body, network: 'lan' })).status).toBe(400);
   });
 
   it('stops a thread whose sandbox hangs while it starts', async () => {

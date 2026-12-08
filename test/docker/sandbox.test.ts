@@ -45,7 +45,8 @@ async function run(cmd: string[], hostConfig: Docker.HostConfig) {
 }
 
 // Same network, no firewall: proves a target is reachable when the rules are absent.
-const fromUnfirewalled = (ip: string) => run(['node', '-e', connectScript(ip)], { NetworkMode: sb.network });
+const fromUnfirewalled = (ip: string, network = sb.network) =>
+  run(['node', '-e', connectScript(ip)], { NetworkMode: network });
 
 beforeAll(async () => {
   listener = createServer((s) => s.end()).listen(0, '0.0.0.0');
@@ -70,15 +71,23 @@ afterAll(async () => {
   for (const c of await docker.listContainers({ all: true, filters: { name: [PREFIX] } })) {
     await docker.getContainer(c.Id).remove({ force: true });
   }
-  for (const v of [HOME, `${PREFIX}-home2`, `${PREFIX}-home3`, sb.loginVolume])
+  for (const v of [
+    HOME,
+    `${PREFIX}-home2`,
+    `${PREFIX}-home3`,
+    `${PREFIX}-home4`,
+    `${PREFIX}-work4`,
+    sb.loginVolume,
+  ])
     await docker
       .getVolume(v)
       .remove()
       .catch(() => {});
-  await docker
-    .getNetwork(sb.network)
-    .remove()
-    .catch(() => {});
+  for (const network of [sb.network, sb.offline])
+    await docker
+      .getNetwork(network)
+      .remove()
+      .catch(() => {});
 });
 
 describe('sandbox lockdown', () => {
@@ -131,6 +140,89 @@ describe('Open network mode', () => {
     ]);
     expect(other.output.trim()).not.toBe('ok');
   });
+});
+
+describe('Offline network mode, with a read-only workspace', () => {
+  const OFF = `${PREFIX}-off`;
+  const off = (cmd: string) => sb.exec(OFF, ['sh', '-c', cmd]);
+  const status = (url: string, flags = '') =>
+    off(`curl -s -o /dev/null -w "%{http_code}" --max-time 15 ${flags} ${url}`).then((r) => r.output);
+  let offlinePeer: string;
+  let offlineGateway: string;
+
+  beforeAll(async () => {
+    await sb.create(OFF, { home: `${PREFIX}-home4`, workspace: `${PREFIX}-work4` }, false, {
+      offline: true,
+      readOnly: true,
+    });
+    await sb.start(OFF);
+    const peerContainer = await docker.createContainer({
+      name: `${PREFIX}-offline-peer`,
+      Image: sb.image,
+      Entrypoint: [],
+      Cmd: ['node', '-e', `require('net').createServer(s=>s.end()).listen(${port})`],
+      HostConfig: { NetworkMode: sb.offline },
+    });
+    await peerContainer.start();
+    offlinePeer = (await peerContainer.inspect()).NetworkSettings.Networks[sb.offline]?.IPAddress ?? '';
+    offlineGateway = (await docker.getNetwork(sb.offline).inspect()).IPAM?.Config?.[0]?.Gateway ?? '';
+  }, 120_000);
+
+  it('reaches Claude through the proxy, and no other site', async () => {
+    expect(await status('https://api.anthropic.com')).toMatch(/^[2-4]\d\d$/);
+    expect(await status('https://example.com')).toBe('000');
+    expect(await status('http://example.com')).not.toBe('200');
+  });
+
+  it('has no way out except the proxy', async () => {
+    expect(await status('https://example.com', "--noproxy '*'")).toBe('000');
+    // A neighbour on the same network and that network's gateway are reachable without the rules.
+    for (const ip of [offlinePeer, offlineGateway]) {
+      expect(await fromUnfirewalled(ip, sb.offline)).toBe('open');
+    }
+    for (const ip of [offlinePeer, offlineGateway, gateway, peer, ...(hostIp ? [hostIp] : [])]) {
+      expect((await sb.exec(OFF, ['node', '-e', connectScript(ip)])).output.trim()).not.toBe('open');
+    }
+  });
+
+  it('keeps the proxy up when refused connections are cut off', async () => {
+    const abuse = `const net=require('net');let n=0;for(let i=0;i<200;i++){const s=net.connect(3128,'${PREFIX}-proxy',()=>{s.write('CONNECT example.com:443 HTTP/1.1\\r\\n\\r\\n');s.resetAndDestroy();});s.on('error',()=>{});s.on('close',()=>{if(++n===200)process.exit()})}`;
+    await sb.exec(OFF, ['node', '-e', abuse]);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(await status('https://api.anthropic.com')).toMatch(/^[2-4]\d\d$/);
+  });
+
+  it('cannot change its firewall or write to its workspace', async () => {
+    expect((await off('iptables -F')).code).not.toBe(0);
+    expect((await off('touch /workspace/x')).output).toContain('Read-only file system');
+  });
+
+  it("does not see another sandbox's files", async () => {
+    await sh('echo secret > /home/agent/mine.txt');
+    expect((await off('cat /home/agent/mine.txt')).code).not.toBe(0);
+    const mounts = (await docker.getContainer(OFF).inspect()).Mounts.map((m) => m.Name ?? m.Destination);
+    expect(mounts.sort()).toEqual(['/skills', `${PREFIX}-home4`, `${PREFIX}-work4`]);
+  });
+});
+
+describe('first launches', () => {
+  it('can start together, before the networks exist', async () => {
+    const fresh = createSandboxes(`${PREFIX}-fresh`, docker);
+    const names = [1, 2, 3].map((n) => `${PREFIX}-fresh-${n}`);
+    try {
+      await Promise.all(names.map((name) => fresh.create(name, { home: `${name}-home` })));
+    } finally {
+      for (const name of names) {
+        await fresh.remove(name);
+        await fresh.removeVolume(`${name}-home`).catch(() => {});
+      }
+      for (const network of [fresh.network, fresh.offline])
+        await docker
+          .getNetwork(network)
+          .remove()
+          .catch(() => {});
+    }
+  }, 60_000);
 });
 
 describe('login sync', () => {

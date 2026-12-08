@@ -75,5 +75,6 @@ Throwaway checks of the risky parts, run 2026-12-06 on Linux (Docker 29.1.3, 8 C
 - Hosts used: `api.anthropic.com`, `mcp-proxy.anthropic.com`, `platform.claude.com` (token refresh) for Claude; `chatgpt.com`, `auth.openai.com` (token refresh) for Codex. Claude also sends telemetry to Datadog.
 - Anthropic's hosts sit in its own block (`160.79.104.0/21`). OpenAI's sit on shared Cloudflare addresses, so an IP allowlist for Codex would let in much of the web.
 - **Offline (chosen fallback):** the sandbox sits on an `--internal` Docker network, and its only way out is a proxy that allows those hostnames. Both CLIs worked through it, and other sites and direct connections were blocked. It needs no `NET_ADMIN`.
+- **Offline as built:** one shared proxy container per frencrew instance, and the same root helper as Open mode limits each offline sandbox to the proxy's address, so sandboxes on the internal network can't reach each other or the host.
 - **Open:** iptables rules from the root entrypoint. Before them, the sandbox reached the host's SSH (via the gateway and the LAN address) and another container. After them, all three were blocked and the internet still worked. As `agent`, `iptables -F` fails.
 - DNS goes through `127.0.0.11` on a user-defined network.
