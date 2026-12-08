@@ -19,7 +19,6 @@ export const SECTIONS: Section[] = [
     path: '/projects',
     label: 'Projects',
     icon: FolderGit2,
-    empty: { title: 'No projects yet', text: 'Register a local git repo to start coding threads.' },
   },
   {
     path: '/assistant',

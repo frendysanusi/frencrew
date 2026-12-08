@@ -11,6 +11,8 @@ const thread = (id: string): Thread => ({
   approvals: 'ask',
   files: 'read_write',
   network: 'open',
+  projectId: null,
+  branch: null,
   unread: false,
   waiting: false,
   updatedAt: 1,

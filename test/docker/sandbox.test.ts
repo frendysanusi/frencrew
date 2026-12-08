@@ -1,5 +1,9 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import Docker from 'dockerode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSandboxes } from '../../src/server/sandbox.ts';
@@ -77,6 +81,9 @@ afterAll(async () => {
     `${PREFIX}-home3`,
     `${PREFIX}-home4`,
     `${PREFIX}-work4`,
+    `${PREFIX}-work5`,
+    `${PREFIX}-work6`,
+    `${PREFIX}-work7`,
     sb.loginVolume,
   ])
     await docker
@@ -223,6 +230,87 @@ describe('first launches', () => {
           .catch(() => {});
     }
   }, 60_000);
+});
+
+describe('repo seeding', () => {
+  const work = `${PREFIX}-work5`;
+  const inWorkspace = (script: string) =>
+    run(['sh', '-c', `cd /workspace && ${script}`], {
+      Binds: [`${work}:/workspace:ro`],
+      NetworkMode: 'none',
+    });
+
+  it('puts the committed branch in the workspace, on a work branch, and nothing else', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'frencrew-repo-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'host@example.com');
+    git('config', 'user.name', 'Host');
+    writeFileSync(join(repo, 'kept.txt'), 'committed\n');
+    git('add', 'kept.txt');
+    git('commit', '-q', '-m', 'first');
+    writeFileSync(join(repo, '.env'), 'SECRET=1\n');
+    writeFileSync(join(repo, 'kept.txt'), 'edited, not committed\n');
+    const bundle = () =>
+      spawn('git', ['-C', repo, 'bundle', 'create', '-', 'refs/heads/main'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).stdout;
+    const how = {
+      branch: 'main',
+      work: 'fc/abc123',
+      name: 'Dev One',
+      email: 'dev@example.com',
+      format: 'sha1',
+    };
+    const helper = `${PREFIX}-seed`;
+
+    await sb.seed(helper, work, bundle, how);
+    expect(await inWorkspace('ls -A | sort | tr "\\n" " "; cat kept.txt')).toBe('.git kept.txt committed');
+    expect(
+      (
+        await inWorkspace('git branch --show-current; git config user.email; git --no-pager log --format=%s')
+      ).split(/\r?\n/),
+    ).toEqual(['fc/abc123', 'dev@example.com', 'first']);
+
+    // The agent's work is still there after a second seed.
+    await run(['sh', '-c', 'echo mine > /workspace/new.txt'], { Binds: [`${work}:/workspace`] });
+    await sb.seed(helper, work, bundle, how);
+    expect(await inWorkspace('cat new.txt')).toBe('mine');
+  }, 120_000);
+
+  it('copies a repo that uses sha256', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'frencrew-repo-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+    git('init', '-q', '-b', 'main', '--object-format=sha256');
+    git('-c', 'user.name=n', '-c', 'user.email=e@x', 'commit', '-q', '--allow-empty', '-m', 'first');
+    const bundle = () =>
+      spawn('git', ['-C', repo, 'bundle', 'create', '-', 'refs/heads/main'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).stdout;
+    const volume = `${PREFIX}-work6`;
+    const how = { branch: 'main', work: 'fc/abc123', name: 'n', email: 'e@x', format: 'sha256' };
+    await sb.seed(`${PREFIX}-seed`, volume, bundle, how);
+    const said = await run(['sh', '-c', 'cd /workspace && git --no-pager log --format=%s'], {
+      Binds: [`${volume}:/workspace:ro`],
+      NetworkMode: 'none',
+    });
+    expect(said).toBe('first');
+  }, 120_000);
+
+  it('ends when its helper is removed, as Stop does', async () => {
+    const helper = `${PREFIX}-seed`;
+    const how = { branch: 'main', work: 'fc/abc123', name: 'n', email: 'e@x', format: 'sha1' };
+    // A copy that never finishes.
+    const copying = sb.seed(helper, `${PREFIX}-work7`, () => new PassThrough(), how);
+    const failed = copying.then(
+      () => false,
+      () => true,
+    );
+    await new Promise((r) => setTimeout(r, 3000));
+    await sb.remove(helper);
+    expect(await failed).toBe(true);
+    expect((await docker.listContainers({ all: true, filters: { name: [helper] } })).length).toBe(0);
+  }, 120_000);
 });
 
 describe('login sync', () => {
