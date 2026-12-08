@@ -32,11 +32,54 @@ const DURING_PROMPT = RECORDED.slice(
   -1,
 );
 
+// What the real adapter sent for a shell command and for two questions, shortened.
+const PERMISSION = {
+  id: 0,
+  method: 'session/request_permission',
+  params: {
+    toolCall: { toolCallId: 'toolu_1', title: 'touch /workspace/c.txt', kind: 'execute' },
+    options: [
+      { optionId: 'allow-once', name: 'Yes', kind: 'allow_once' },
+      { optionId: 'allow-with-updates', name: "Yes, and don't ask again for touch", kind: 'allow_always' },
+      { optionId: 'reject', name: 'No', kind: 'reject_once' },
+    ],
+  },
+};
+const pick = (value: string) => ({ const: value, title: value, description: `Choose ${value}` });
+const FORM = {
+  id: 0,
+  method: 'elicitation/create',
+  params: {
+    mode: 'form',
+    message: 'Please answer the following questions.',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        question_0: {
+          type: 'string',
+          title: 'Color',
+          description: 'Which color?',
+          oneOf: [pick('Red'), pick('Blue')],
+        },
+        question_0_custom: { type: 'string', title: 'Other' },
+        question_1: {
+          type: 'array',
+          title: 'Drinks',
+          description: 'Which drinks?',
+          items: { anyOf: [pick('Tea'), pick('Coffee')] },
+        },
+        question_1_custom: { type: 'string', title: 'Other' },
+      },
+    },
+  },
+};
+
 const TOKEN = 'a'.repeat(64);
 const HOST = '127.0.0.1:7420';
 
 // Stands in for Docker and the adapter: answers calls by method and replays the recorded turn.
 // A prompt containing HANG never ends by itself: only `session/cancel` or removing the container ends it.
+// One containing ASK or QUESTION asks the user first, and ends when it is answered.
 // `hangOn` is a call the adapter never answers, and `stuck` a container Docker fails to remove.
 function fakeSandboxes(
   opts: {
@@ -45,6 +88,7 @@ function fakeSandboxes(
     hangOn?: string;
     cancelMs?: number;
     removeMs?: number;
+    refuseMode?: boolean;
     syncMs?: number;
     stuck?: string;
   } = {},
@@ -88,6 +132,7 @@ function fakeSandboxes(
       const output = new PassThrough();
       let dead = false;
       let hanging: number | undefined;
+      let asking = false;
       const exited = new Promise<number>((resolve) =>
         exits.set(name, () => {
           dead = true;
@@ -98,7 +143,12 @@ function fakeSandboxes(
       const say = (message: object) => write(JSON.stringify({ jsonrpc: '2.0', ...message }));
       createInterface({ input: stdin }).on('line', async (line) => {
         const { id, method, params, result } = JSON.parse(line);
-        if (!method) return replies.push(result);
+        if (!method) {
+          replies.push(result);
+          if (asking) say({ id: hanging, result: { stopReason: 'end_turn' } });
+          asking = false;
+          return;
+        }
         calls.push({ method, params });
         if (method === opts.hangOn) return;
         if (method === 'initialize') return say({ id, result: answer(1) });
@@ -116,7 +166,18 @@ function fakeSandboxes(
           say({ id: hanging, result: { stopReason: 'cancelled' } });
           return;
         }
+        if (method === 'session/set_mode' && opts.refuseMode) return say({ id, error: { code: -32603 } });
         if (method !== 'session/prompt') return say({ id, result: {} });
+        const text = JSON.stringify(params.prompt);
+        if (text.includes('ASK') || text.includes('QUESTION')) {
+          hanging = id;
+          asking = true;
+          say(text.includes('ASK') ? PERMISSION : FORM);
+          if (!text.includes('WITHDRAW')) return;
+          await delay(20);
+          asking = false;
+          return say({ method: '$/cancel_request', params: { requestId: 0 } });
+        }
         if (JSON.stringify(params.prompt).includes('HANG')) {
           hanging = id;
           if (JSON.stringify(params.prompt).includes('TOOL')) {
@@ -168,8 +229,9 @@ function setup(
     }
     throw new Error('the turn never finished');
   }
-  async function create(text = 'Write hi to a file') {
-    const res = await call('POST', '', { text, model: 'haiku', effort: 'high' });
+  // Full access unless the test is about asking: the recorded turn has a request in it.
+  async function create(text = 'Write hi to a file', approvals = 'full') {
+    const res = await call('POST', '', { text, model: 'haiku', effort: 'high', approvals });
     return { res, id: res.status === 201 ? ((await res.json()) as { id: string }).id : '' };
   }
   const prompts = () => fake.calls.filter((c) => c.method === 'session/prompt').length;
@@ -180,11 +242,18 @@ function setup(
     }
     throw new Error('it never happened');
   }
+  // The card that is open in the thread, once there is one.
+  async function card(id: string) {
+    await until(async () => (await detail(id)).thread.status === 'needs_you');
+    const found = (await detail(id)).items.find((i) => i.kind === 'request' && i.answer === undefined);
+    if (found?.kind !== 'request') throw new Error('no open request');
+    return found;
+  }
   const users = async (id: string) =>
     (await detail(id)).items.flatMap((i) =>
       i.kind === 'user' ? [`${i.text}${i.state ? ` (${i.state})` : ''}`] : [],
     );
-  return { ...fake, db, sent, call, detail, settled, create, prompts, until, users };
+  return { ...fake, db, sent, call, detail, settled, create, prompts, until, users, card };
 }
 
 describe('translate', () => {
@@ -265,7 +334,11 @@ describe('translate', () => {
 describe('acp', () => {
   it('fails a call made after the agent process has gone, instead of waiting forever', async () => {
     const io = { stdin: new PassThrough(), output: new PassThrough(), exited: Promise.resolve(1) };
-    const acp = connectAcp(io, { onUpdate: () => {}, onPermission: () => null });
+    const acp = connectAcp(io, {
+      onUpdate: () => {},
+      onPermission: () => null,
+      onQuestion: () => ({ action: 'cancel' }),
+    });
     await acp.closed;
     await expect(acp.call('session/prompt', {})).rejects.toThrow('stopped');
   });
@@ -293,12 +366,12 @@ describe('threads API', () => {
     expect(t.calls.map((c) => c.method)).toEqual([
       'initialize',
       'session/new',
+      'session/set_config_option',
+      'session/set_config_option',
       'session/set_mode',
-      'session/set_config_option',
-      'session/set_config_option',
       'session/prompt',
     ]);
-    expect(t.calls[2]?.params.modeId).toBe('bypassPermissions');
+    expect(t.calls[4]?.params.modeId).toBe('bypassPermissions');
 
     const live = t.sent.filter((m) => m.type === 'delta').map((m) => (m.type === 'delta' ? m.at : -1));
     expect(live).toEqual([3, 18, 37, 54]);
@@ -367,6 +440,121 @@ describe('threads API', () => {
     await t.call('POST', `/${id}/messages`, { text: 'again' });
     await t.settled(id);
     expect(t.calls.map((c) => c.method)).toContain('session/resume');
+  });
+
+  it('asks before an action in Ask first, and passes the choice on', async () => {
+    const t = setup();
+    const { id } = await t.create('ASK', 'ask');
+    const card = await t.card(id);
+    expect(card).toMatchObject({ title: 'touch /workspace/c.txt' });
+    expect(card.options?.map((o) => o.kind)).toEqual(['allow_once', 'allow_always', 'reject_once']);
+    expect((await t.detail(id)).thread).toMatchObject({ status: 'needs_you', unread: true });
+    expect(t.calls.find((c) => c.method === 'session/set_mode')?.params.modeId).toBe('default');
+
+    expect((await t.call('POST', `/${id}/requests/${card.id}`, { optionId: 'nope' })).status).toBe(400);
+    expect((await t.call('POST', `/${id}/requests/${card.id}`, { optionId: 'reject' })).status).toBe(204);
+    const { thread, items } = await t.settled(id);
+    expect(thread.status).toBe('done');
+    expect(t.replies).toEqual([{ outcome: { outcome: 'selected', optionId: 'reject' } }]);
+    expect(items.filter((i) => i.kind === 'request')).toMatchObject([{ id: card.id, answer: 'Denied' }]);
+    expect((await t.call('POST', `/${id}/requests/${card.id}`, { optionId: 'reject' })).status).toBe(404);
+  });
+
+  it('asks nothing in Full access, and follows a switch on a running session', async () => {
+    const t = setup();
+    const { id } = await t.create('ASK', 'full');
+    await t.settled(id);
+    expect(t.replies).toEqual([{ outcome: { outcome: 'selected', optionId: 'allow-once' } }]);
+    expect((await t.detail(id)).items.some((i) => i.kind === 'request')).toBe(false);
+
+    const res = await t.call('PATCH', `/${id}`, { approvals: 'ask' });
+    expect(await res.json()).toMatchObject({ approvals: 'ask' });
+    await t.until(() => t.calls.at(-1)?.params.modeId === 'default');
+    await t.call('POST', `/${id}/messages`, { text: 'ASK again' });
+    const card = await t.card(id);
+    await t.call('POST', `/${id}/requests/${card.id}`, { optionId: 'allow-with-updates' });
+    expect((await t.settled(id)).items.at(-1)).toMatchObject({ answer: 'Always allowed' });
+    expect((await t.call('PATCH', `/${id}`, { approvals: 'sometimes' })).status).toBe(400);
+
+    // Auto is Claude's own mode: it decides what to ask, and what it asks still shows as a card.
+    await t.call('PATCH', `/${id}`, { approvals: 'auto' });
+    await t.call('POST', `/${id}/messages`, { text: 'ASK in auto' });
+    const asked = await t.card(id);
+    expect(t.calls.findLast((c) => c.method === 'session/set_mode')?.params.modeId).toBe('auto');
+    await t.call('POST', `/${id}/requests/${asked.id}`, { optionId: 'allow-once' });
+    await t.settled(id);
+  });
+
+  it("shows Claude's questions as a card and sends the answers back", async () => {
+    const t = setup();
+    const { id } = await t.create('QUESTION');
+    const card = await t.card(id);
+    expect(card.questions).toMatchObject([
+      {
+        key: 'question_0',
+        header: 'Color',
+        text: 'Which color?',
+        multi: false,
+        options: [{ label: 'Red' }, { label: 'Blue' }],
+      },
+      { key: 'question_1', header: 'Drinks', multi: true },
+    ]);
+    const answers = { question_0: 'Blue', question_1: ['Tea'], question_1_custom: 'with milk' };
+    for (const bad of [{ other: 'x' }, []]) {
+      expect((await t.call('POST', `/${id}/requests/${card.id}`, { answers: bad })).status).toBe(400);
+    }
+    await t.call('POST', `/${id}/requests/${card.id}`, { answers });
+    const { items } = await t.settled(id);
+    expect(t.replies).toEqual([{ action: 'accept', content: answers }]);
+    expect(items.find((i) => i.kind === 'request')).toMatchObject({ answer: 'Blue; Tea, with milk' });
+
+    await t.call('POST', `/${id}/messages`, { text: 'QUESTION again' });
+    await t.call('POST', `/${id}/requests/${(await t.card(id)).id}`, {});
+    await t.settled(id);
+    expect(t.replies.at(-1)).toEqual({ action: 'decline' });
+  });
+
+  it('uses the access mode chosen while the sandbox was still starting', async () => {
+    const t = setup(fakeSandboxes({ syncMs: 30 }));
+    const { id } = await t.create('ASK', 'full');
+    expect((await t.call('PATCH', `/${id}`, { approvals: 'ask' })).status).toBe(200);
+    const card = await t.card(id);
+    const modes = t.calls.filter((c) => c.method === 'session/set_mode').map((c) => c.params.modeId);
+    expect(modes.at(-1)).toBe('default');
+    await t.call('POST', `/${id}/requests/${card.id}`, { optionId: 'allow-once' });
+    await t.settled(id);
+  });
+
+  it('keeps the old access mode when Claude refuses the new one', async () => {
+    const t = setup();
+    const { id } = await t.create('hello', 'full');
+    await t.settled(id);
+    t.opts.refuseMode = true;
+    expect((await t.call('PATCH', `/${id}`, { approvals: 'ask' })).status).toBe(409);
+    expect((await t.detail(id)).thread.approvals).toBe('full');
+  });
+
+  it('closes a card that Claude withdraws, and goes back to working', async () => {
+    const t = setup();
+    const { id } = await t.create('ASK then WITHDRAW', 'ask');
+    const card = await t.card(id);
+    await t.until(async () => (await t.detail(id)).thread.status === 'working');
+    expect((await t.detail(id)).items.find((i) => i.id === card.id)).toMatchObject({ answer: 'No answer' });
+    expect((await t.call('POST', `/${id}/requests/${card.id}`, { optionId: 'allow-once' })).status).toBe(404);
+    expect(t.replies).toEqual([]);
+    await t.call('POST', `/${id}/stop`);
+    await t.settled(id);
+  });
+
+  it('closes an open card when the turn is stopped', async () => {
+    const t = setup();
+    const { id } = await t.create('ASK', 'ask');
+    const card = await t.card(id);
+    await t.call('POST', `/${id}/stop`);
+    const { thread, items } = await t.settled(id);
+    expect(thread.status).toBe('done');
+    expect(t.replies).toEqual([{ outcome: { outcome: 'cancelled' } }]);
+    expect(items.find((i) => i.id === card.id)).toMatchObject({ answer: 'No answer' });
   });
 
   it('stops a thread whose sandbox hangs while it starts', async () => {
@@ -488,12 +676,17 @@ describe('threads API', () => {
     const { id } = await first.create('HANG after a TOOL');
     await first.call('POST', `/${id}/messages`, { text: 'queued' });
     await first.until(async () => (await first.detail(id)).items.some((i) => i.kind === 'tool'));
+    const asked = (await first.create('ASK', 'ask')).id;
+    const card = await first.card(asked);
 
     const second = setup(fakeSandboxes(), first.db);
     const { thread, items } = await second.detail(id);
     expect(thread).toMatchObject({ status: 'failed', unread: true });
     expect(await second.users(id)).toEqual(['HANG after a TOOL', 'queued (dropped)']);
     expect(items.find((i) => i.kind === 'tool')).toMatchObject({ status: 'failed' });
+    const reopened = await second.detail(asked);
+    expect(reopened.thread.status).toBe('failed');
+    expect(reopened.items.find((i) => i.id === card.id)).toMatchObject({ answer: 'No answer' });
     expect(items.at(-1)).toMatchObject({ kind: 'notice', text: 'frencrew restarted during this turn.' });
   });
 

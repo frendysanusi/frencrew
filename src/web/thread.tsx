@@ -2,7 +2,7 @@ import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { Check, LoaderCircle, Square, Trash2, X } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Streamdown } from 'streamdown';
-import type { Thread, ThreadOptions, TimelineItem } from '../shared/types.ts';
+import type { RequestAnswer, Thread, ThreadOptions, TimelineItem } from '../shared/types.ts';
 import { api, useStore } from './client.ts';
 
 const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
@@ -74,12 +74,43 @@ function Composer(props: {
   );
 }
 
+function AccessPicker(props: {
+  value: Thread['approvals'];
+  onChange: (value: Thread['approvals']) => unknown;
+}) {
+  const [error, setError] = useState('');
+  return (
+    <>
+      <select
+        aria-label="Access"
+        title="Ask first: Claude asks before it changes or runs anything. Auto: Claude asks only for what it judges risky. Full access: it never asks. All three stay inside the sandbox."
+        className={field}
+        value={props.value}
+        onChange={async (e) => {
+          setError('');
+          try {
+            await props.onChange(e.target.value as Thread['approvals']);
+          } catch (failure) {
+            setError((failure as Error).message);
+          }
+        }}
+      >
+        <option value="ask">Ask first</option>
+        <option value="auto">Auto</option>
+        <option value="full">Full access</option>
+      </select>
+      {error && <span className="text-sm text-red-600">{error}</span>}
+    </>
+  );
+}
+
 export function AssistantPage() {
   const navigate = useNavigate();
   const [options, setOptions] = useState<ThreadOptions | null>(null);
   const [error, setError] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
+  const [approvals, setApprovals] = useState<Thread['approvals']>('ask');
 
   useEffect(() => {
     api<ThreadOptions>('GET', '/api/threads/options').then(setOptions, (e: Error) => setError(e.message));
@@ -90,6 +121,7 @@ export function AssistantPage() {
       text,
       model: model || options?.models[0]?.value,
       effort: effort || null,
+      approvals,
     });
     await navigate({ to: '/assistant/$threadId', params: { threadId: thread.id } });
   };
@@ -98,7 +130,8 @@ export function AssistantPage() {
     <div className="mx-auto flex h-full max-w-3xl flex-col justify-center gap-4 p-8">
       <h1 className="text-lg font-semibold">New conversation</h1>
       <p className="text-sm text-muted-foreground">
-        Claude works in its own sandbox with an empty workspace, and can run anything inside it.
+        Claude works in its own sandbox with an empty workspace. With Ask first, it asks before it changes or
+        runs anything.
       </p>
       {error && (
         <p className="text-sm text-red-600">
@@ -135,6 +168,7 @@ export function AssistantPage() {
                 </option>
               ))}
             </select>
+            <AccessPicker value={approvals} onChange={setApprovals} />
           </>
         ) : (
           !error && (
@@ -187,8 +221,147 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
   );
 }
 
-function Item({ item }: { item: TimelineItem }) {
+const button = 'rounded-md border border-border px-3 py-1 text-sm hover:bg-muted disabled:opacity-50';
+const primary = 'rounded-md bg-accent px-3 py-1 text-sm text-white disabled:opacity-50';
+
+// A card Claude waits on: leave to act, or questions. Once answered it is one quiet line.
+function RequestCard({
+  threadId,
+  item,
+}: {
+  threadId: string;
+  item: Extract<TimelineItem, { kind: 'request' }>;
+}) {
+  const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
+  const [picked, setPicked] = useState<Record<string, string | string[]>>({});
+
+  if (item.answer !== undefined) {
+    const answered = item.questions && item.answer !== 'Skipped' && item.answer !== 'No answer';
+    return (
+      <p className="-mt-2 text-xs text-muted-foreground">
+        {answered && 'You answered: '}
+        {item.answer}
+      </p>
+    );
+  }
+  const send = async (body: RequestAnswer) => {
+    setSending(true);
+    setError('');
+    try {
+      await api('POST', `/api/threads/${threadId}/requests/${item.id}`, body);
+    } catch (e) {
+      setError((e as Error).message);
+      setSending(false);
+    }
+  };
+  const card = 'rounded-md border border-amber-500/60 bg-amber-500/5 p-3 text-sm';
+
+  if (item.options) {
+    const always = item.options.find((o) => o.kind === 'allow_always');
+    // Short labels only when each says one thing. Otherwise Claude's own words tell the choices apart.
+    const kinds = item.options.map((o) => o.kind);
+    const plain = new Set(kinds).size === kinds.length;
+    const label = (o: { name: string; kind: string }) =>
+      !plain
+        ? o.name
+        : o.kind === 'allow_once'
+          ? 'Allow'
+          : o.kind === 'allow_always'
+            ? 'Always allow'
+            : o.kind.startsWith('reject')
+              ? 'Deny'
+              : o.name;
+    return (
+      <div className={card}>
+        <p className="font-medium">Allow Claude to do this?</p>
+        <p className="mt-1 whitespace-pre-wrap wrap-anywhere font-mono text-xs">{item.title}</p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {item.options.map((o) => (
+            <button
+              key={o.id}
+              type="button"
+              disabled={sending}
+              onClick={() => send({ optionId: o.id })}
+              className={o.kind === 'allow_once' ? primary : button}
+            >
+              {label(o)}
+            </button>
+          ))}
+          {error && <span className="text-red-600">{error}</span>}
+        </div>
+        {plain && always && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Always allow, in Claude's words: "{always.name}"
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  const set = (key: string, value: string | string[]) => setPicked((p) => ({ ...p, [key]: value }));
+  const answers = Object.fromEntries(Object.entries(picked).filter(([, value]) => value.length > 0));
+  return (
+    <form
+      className={`${card} flex flex-col gap-4`}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send({ answers });
+      }}
+    >
+      {item.questions?.map((q) => {
+        const chosen = picked[q.key];
+        return (
+          <fieldset key={q.key} className="flex flex-col gap-1.5">
+            <legend className="mb-1.5 font-medium">{q.text || item.title}</legend>
+            {q.options.map((o) => (
+              <label key={o.label} className="flex cursor-pointer items-baseline gap-2">
+                <input
+                  type={q.multi ? 'checkbox' : 'radio'}
+                  name={`${item.id}-${q.key}`}
+                  checked={q.multi ? Array.isArray(chosen) && chosen.includes(o.label) : chosen === o.label}
+                  onChange={(e) => {
+                    if (!q.multi) return set(q.key, o.label);
+                    const before = Array.isArray(chosen) ? chosen : [];
+                    set(q.key, e.target.checked ? [...before, o.label] : before.filter((l) => l !== o.label));
+                  }}
+                />
+                <span>
+                  {o.label}
+                  {o.description && o.description !== o.label && (
+                    <span className="text-muted-foreground"> · {o.description}</span>
+                  )}
+                </span>
+              </label>
+            ))}
+            <input
+              type="text"
+              aria-label={`Your own answer to: ${q.text || item.title}`}
+              placeholder="Or type your own answer"
+              maxLength={2000}
+              className={`${field} mt-1`}
+              onChange={(e) => set(`${q.key}_custom`, e.target.value)}
+            />
+          </fieldset>
+        );
+      })}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="submit" disabled={sending || !Object.keys(answers).length} className={primary}>
+          Answer
+        </button>
+        <button type="button" disabled={sending} onClick={() => send({})} className={button}>
+          Skip
+        </button>
+        {error && <span className="text-red-600">{error}</span>}
+      </div>
+    </form>
+  );
+}
+
+function Item({ item, threadId }: { item: TimelineItem; threadId: string }) {
   switch (item.kind) {
+    case 'request':
+      return <RequestCard threadId={threadId} item={item} />;
     case 'user':
       return (
         <div className="mt-4 ml-auto flex max-w-[85%] flex-col items-end gap-1 first:mt-0">
@@ -222,6 +395,17 @@ function Item({ item }: { item: TimelineItem }) {
 // Queued messages are shown under the turn they are waiting for.
 const queued = (item: TimelineItem) => item.kind === 'user' && item.state === 'queued';
 
+// A request sits right under the tool card it is about, whatever arrived in between.
+function ordered(items: TimelineItem[]) {
+  const about = (item: TimelineItem) =>
+    item.kind === 'request' && items.some((i) => i.kind === 'tool' && i.id === item.toolId)
+      ? item.toolId
+      : null;
+  return items
+    .filter((item) => !queued(item) && !about(item))
+    .flatMap((item) => [item, ...items.filter((i) => about(i) === item.id)]);
+}
+
 export function ThreadPage() {
   const { threadId } = useParams({ strict: false }) as { threadId: string };
   const navigate = useNavigate();
@@ -232,7 +416,8 @@ export function ThreadPage() {
   const scroller = useRef<HTMLDivElement>(null);
   // Follows the answer as it grows, unless the reader has scrolled up.
   const following = useRef(true);
-  const working = thread?.status === 'working';
+  const asking = thread?.status === 'needs_you';
+  const working = thread?.status === 'working' || asking;
   const [stopError, setStopError] = useState('');
 
   useEffect(() => {
@@ -301,17 +486,17 @@ export function ThreadPage() {
         className="flex-1 overflow-auto [scrollbar-gutter:stable_both-edges]"
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6">
-          {items
-            ?.filter((item) => !queued(item))
-            .map((item) => (
-              <Item key={item.id} item={item} />
-            ))}
+          {ordered(items ?? []).map((item) => (
+            <Item key={item.id} item={item} threadId={threadId} />
+          ))}
           {working && (
             <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-              <LoaderCircle size={14} className="animate-spin" aria-hidden />
-              {thread?.waiting
-                ? 'Waiting for a free sandbox. Three others are working.'
-                : 'Claude is working…'}
+              {!asking && <LoaderCircle size={14} className="animate-spin" aria-hidden />}
+              {asking
+                ? 'Claude is waiting for your answer.'
+                : thread?.waiting
+                  ? 'Waiting for a free sandbox. Three others are working.'
+                  : 'Claude is working…'}
               <button
                 type="button"
                 onClick={() => {
@@ -329,7 +514,7 @@ export function ThreadPage() {
             </p>
           )}
           {items?.filter(queued).map((item) => (
-            <Item key={item.id} item={item} />
+            <Item key={item.id} item={item} threadId={threadId} />
           ))}
         </div>
       </div>
@@ -339,7 +524,14 @@ export function ThreadPage() {
           sendLabel={working ? 'Queue' : 'Send'}
           disabled={!items}
           onSend={send}
-        />
+        >
+          {thread && (
+            <AccessPicker
+              value={thread.approvals}
+              onChange={(approvals) => api('PATCH', `/api/threads/${threadId}`, { approvals })}
+            />
+          )}
+        </Composer>
       </div>
     </div>
   );

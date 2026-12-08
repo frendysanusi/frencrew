@@ -24,6 +24,9 @@ export type Thread = {
   model: string;
   effort: string | null;
   status: 'working' | 'needs_you' | 'done' | 'failed';
+  // `ask`: the agent asks before it acts. `auto`: it asks only for what it judges risky.
+  // `full`: it never asks. All three stay inside the sandbox.
+  approvals: 'ask' | 'auto' | 'full';
   unread: boolean;
   // Its turn can't start until one of the sandboxes is free.
   waiting: boolean;
@@ -46,7 +49,30 @@ export type TimelineItem =
       output?: string;
       diffs?: { path: string; oldText: string | null; newText: string }[];
     }
-  | { id: string; kind: 'notice'; text: string; error?: boolean };
+  | { id: string; kind: 'notice'; text: string; error?: boolean }
+  // Something the agent waits on: leave to act (`options`) or answers (`questions`).
+  // `answer` is what was chosen, and its presence means the request is closed.
+  | {
+      id: string;
+      kind: 'request';
+      // The tool card this is about, when it is about one.
+      toolId?: string;
+      title: string;
+      options?: { id: string; name: string; kind: string }[];
+      questions?: Question[];
+      answer?: string;
+    };
+
+export type Question = {
+  key: string;
+  header?: string;
+  text: string;
+  multi: boolean;
+  options: { label: string; description?: string }[];
+};
+
+// `optionId` answers a request for leave. `answers` answers questions, by key, and none is a skip.
+export type RequestAnswer = { optionId?: string; answers?: Record<string, string | string[]> };
 
 export type Choice = { value: string; name: string; description?: string };
 

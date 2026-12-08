@@ -1,20 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
-import { desc, eq, sql } from 'drizzle-orm';
+import { desc, eq, inArray, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { Hono } from 'hono';
 import type {
   Choice,
+  RequestAnswer,
   ServerMessage,
   Thread,
   ThreadDetail,
   ThreadOptions,
   TimelineItem,
 } from '../shared/types.ts';
-import { type Acp, AcpError, connectAcp, type PermissionRequest } from './acp.ts';
+import {
+  type Acp,
+  AcpError,
+  type AcpHandlers,
+  connectAcp,
+  type FormAnswer,
+  type FormRequest,
+  type PermissionRequest,
+} from './acp.ts';
 import type { Sandboxes } from './sandbox.ts';
 import * as schema from './schema.ts';
-import { type Change, finish, newTurn, type Turn, translate } from './translate.ts';
+import { type Change, cap, finish, newTurn, readQuestions, type Turn, translate } from './translate.ts';
 
 const { threads, events } = schema;
 const ADAPTER = ['claude-agent-acp'];
@@ -26,6 +35,11 @@ const SIGN_IN = 'Sign in to Claude in Settings first.';
 const MAX_SANDBOXES = 3;
 const IDLE_MS = 10 * 60_000;
 const STOP_MS = 5_000;
+const MAX_ANSWER = 2_000;
+// Claude's own names for asking before it acts, deciding by itself what to ask, and not asking.
+const MODE = { ask: 'default', auto: 'auto', full: 'bypassPermissions' };
+const isMode = (value: unknown): value is keyof typeof MODE =>
+  typeof value === 'string' && Object.hasOwn(MODE, value);
 
 // Thrown inside a turn that Stop ended before or while it ran.
 class Stopped extends Error {}
@@ -39,6 +53,9 @@ export class ThreadError extends Error {
 }
 
 type Row = typeof threads.$inferSelect;
+type RequestItem = Extract<TimelineItem, { kind: 'request' }>;
+// A card the agent waits on. `close(null)` ends it without an answer.
+type Ask = { item: RequestItem; close: (answer: RequestAnswer | null) => void };
 // `login`: which version of the shared login this sandbox last synced with.
 type Live = { acp: Acp; sessionId: string; login: number };
 type Deps = {
@@ -51,7 +68,7 @@ type Deps = {
   stopMs?: number;
 };
 
-// Until approvals arrive, a thread runs with full access inside its sandbox.
+// Full access: nothing is asked. The thread still runs inside its sandbox.
 const allow = (request: PermissionRequest) =>
   request.options.find((o) => o.kind === 'allow_once' || o.kind === 'allow_always')?.optionId ?? null;
 
@@ -95,6 +112,8 @@ export function createThreads({
   const idleTimers = new Map<string, NodeJS.Timeout>();
   // Sandboxes being ended by Stop. The thread's next turn waits for that to finish.
   const killing = new Map<string, Promise<void>>();
+  // Cards waiting for the user, per thread. They live only as long as the turn that asked.
+  const asks = new Map<string, Map<string, Ask>>();
   const deleted = new Set<string>();
   let stopped = false;
   // Nothing more may be written for a thread that is gone, or once the server is closing.
@@ -122,6 +141,7 @@ export function createThreads({
     model: row.model,
     effort: row.effort,
     status: row.status,
+    approvals: row.approvals,
     unread: row.unread,
     waiting: waiting.has(row.id),
     updatedAt: row.updatedAt.getTime(),
@@ -196,11 +216,98 @@ export function createThreads({
     if (models.length) options = { models, efforts: choices(started, 'effort') };
   }
 
-  async function connect(container: string, onUpdate: (update: Record<string, unknown>) => void) {
-    const acp = connectAcp(await sb.spawn(container, ADAPTER, discard()), { onUpdate, onPermission: allow });
+  // Shows a card in the thread and waits for its answer, which is null if nobody gave one.
+  function ask(id: string, item: RequestItem, withdrawn: AbortSignal) {
+    return new Promise<RequestAnswer | null>((resolve) => {
+      withdrawn.addEventListener('abort', () => closeAsk(id, item.id, null, 'No answer'));
+      const open = asks.get(id) ?? new Map<string, Ask>();
+      asks.set(id, open);
+      open.set(item.id, { item, close: resolve });
+      add(id, item);
+      update(id, { status: 'needs_you', unread: true });
+    });
+  }
+
+  function closeAsk(id: string, requestId: string, answer: RequestAnswer | null, label: string) {
+    const open = asks.get(id);
+    const found = open?.get(requestId);
+    if (!open || !found) return;
+    open.delete(requestId);
+    if (!gone(id)) {
+      add(id, { ...found.item, answer: label });
+      if (!open.size && busy(id)) update(id, { status: 'working' });
+    }
+    found.close(answer);
+  }
+
+  function closeAsks(id: string) {
+    for (const requestId of [...(asks.get(id)?.keys() ?? [])]) closeAsk(id, requestId, null, 'No answer');
+  }
+
+  async function permit(id: string, request: PermissionRequest, withdrawn: AbortSignal) {
+    if (gone(id)) return null;
+    if (find(id)?.approvals === 'full') return allow(request);
+    const item: RequestItem = {
+      id: randomUUID(),
+      kind: 'request',
+      toolId: typeof request.toolCall?.toolCallId === 'string' ? request.toolCall.toolCallId : undefined,
+      title: cap(typeof request.toolCall?.title === 'string' ? request.toolCall.title : 'this action'),
+      options: request.options.map((o) => ({
+        id: o.optionId,
+        name: typeof o.name === 'string' ? cap(o.name) : o.kind,
+        kind: o.kind,
+      })),
+    };
+    return (await ask(id, item, withdrawn))?.optionId ?? null;
+  }
+
+  async function question(id: string, request: FormRequest, withdrawn: AbortSignal): Promise<FormAnswer> {
+    const questions = readQuestions(request);
+    if (gone(id) || !questions.length) return { action: 'cancel' };
+    const title = typeof request.message === 'string' ? cap(request.message) : 'Claude has a question';
+    const answer = await ask(id, { id: randomUUID(), kind: 'request', title, questions }, withdrawn);
+    if (!answer) return { action: 'cancel' };
+    return answer.answers ? { action: 'accept', content: answer.answers } : { action: 'decline' };
+  }
+
+  // The user's answer to an open card. Only what the card offered is accepted.
+  function respond(id: string, requestId: string, body: RequestAnswer) {
+    need(id);
+    const item = asks.get(id)?.get(requestId)?.item;
+    if (!item) throw new ThreadError(404, 'This request is no longer open.');
+    if (item.options) {
+      const option = item.options.find((o) => o.id === body?.optionId);
+      if (!option) throw new ThreadError(400, 'Pick one of the choices.');
+      const label = option.kind.startsWith('reject')
+        ? 'Denied'
+        : option.kind === 'allow_always'
+          ? 'Always allowed'
+          : 'Allowed';
+      return closeAsk(id, requestId, { optionId: option.id }, label);
+    }
+    const given = body?.answers;
+    if (given == null) return closeAsk(id, requestId, {}, 'Skipped');
+    const keys = new Set((item.questions ?? []).flatMap((q) => [q.key, `${q.key}_custom`]));
+    const text = (v: unknown) => typeof v === 'string' && v.length <= MAX_ANSWER;
+    const fine = ([key, value]: [string, unknown]) =>
+      keys.has(key) &&
+      (text(value) ||
+        (!key.endsWith('_custom') && Array.isArray(value) && value.length <= 20 && value.every(text)));
+    if (typeof given !== 'object' || Array.isArray(given) || !Object.entries(given).every(fine)) {
+      throw new ThreadError(400, 'That answer does not fit the question.');
+    }
+    const said = (item.questions ?? [])
+      .map((q) => [given[q.key], given[`${q.key}_custom`]].flat().filter(Boolean).join(', '))
+      .filter(Boolean);
+    closeAsk(id, requestId, { answers: given }, said.join('; ') || 'Skipped');
+  }
+
+  async function connect(container: string, handlers: AcpHandlers) {
+    const acp = connectAcp(await sb.spawn(container, ADAPTER, discard()), handlers);
     await acp.call('initialize', {
       protocolVersion: 1,
-      clientCapabilities: {},
+      // Without the form capability the adapter doesn't offer Claude its question tool.
+      clientCapabilities: { elicitation: { form: {} } },
       clientInfo: { name: 'frencrew', version: '0' },
     });
     return acp;
@@ -233,9 +340,13 @@ export function createThreads({
     alive();
     await sb.start(container);
     alive();
-    const acp = await connect(container, (update) => {
-      const turn = turns.get(row.id);
-      if (turn) apply(row.id, translate(turn, update));
+    const acp = await connect(container, {
+      onUpdate: (update) => {
+        const turn = turns.get(row.id);
+        if (turn) apply(row.id, translate(turn, update));
+      },
+      onPermission: (request, withdrawn) => permit(row.id, request, withdrawn),
+      onQuestion: (request, withdrawn) => question(row.id, request, withdrawn),
     });
     acp.closed.then(() => {
       if (sessions.get(row.id)?.acp === acp) sessions.delete(row.id);
@@ -263,7 +374,6 @@ export function createThreads({
       update(row.id, { sessionId });
     }
     remember(started);
-    await acp.call('session/set_mode', { sessionId, modeId: 'bypassPermissions' });
     await acp.call('session/set_config_option', { sessionId, configId: 'model', value: row.model });
     if (row.effort) {
       await acp.call('session/set_config_option', { sessionId, configId: 'effort', value: row.effort });
@@ -330,6 +440,8 @@ export function createThreads({
       const live = await open(row, stoppedNow);
       if (live.login !== loginVersion) live.login = await syncLogin(names(id).home);
       if (stoppedNow()) throw new Stopped();
+      // Every turn starts in the mode the thread has now, whatever happened since the last one.
+      await setMode(live, find(id)?.approvals ?? 'ask');
       turns.set(id, current);
       await live.acp.call('session/prompt', {
         sessionId: live.sessionId,
@@ -344,6 +456,7 @@ export function createThreads({
       }
     } finally {
       turns.delete(id);
+      closeAsks(id);
     }
     if (gone(id)) return;
     apply(id, finish(current));
@@ -398,6 +511,7 @@ export function createThreads({
     if (!busy(id)) return;
     generation.set(id, stopCount(id) + 1);
     waiting.get(id)?.();
+    closeAsks(id);
     const running = turns.get(id);
     const live = sessions.get(id);
     // A sandbox that is still starting has no turn to cancel, so it is ended instead.
@@ -430,15 +544,39 @@ export function createThreads({
     announce(id);
   }
 
+  const setMode = (live: Live, approvals: Row['approvals']) =>
+    live.acp.call('session/set_mode', { sessionId: live.sessionId, modeId: MODE[approvals] });
+
+  // Applies from the agent's next action. A running session must take it before it counts.
+  async function setApprovals(id: string, approvals: unknown): Promise<Thread> {
+    need(id);
+    if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
+    const live = sessions.get(id);
+    if (live) {
+      await setMode(live, approvals).catch(() => {
+        throw new ThreadError(409, "Claude didn't take the change. Try again.");
+      });
+    }
+    db.update(threads).set({ approvals }).where(eq(threads.id, id)).run();
+    announce(id);
+    return toThread(need(id));
+  }
+
   const message = (text: unknown) => {
     if (typeof text !== 'string' || !text.trim()) throw new ThreadError(400, 'Write a message first.');
     if (text.length > MAX_MESSAGE) throw new ThreadError(400, 'That message is too long.');
     return text;
   };
 
-  async function create(input: { text?: unknown; model?: unknown; effort?: unknown }): Promise<Thread> {
+  async function create(input: {
+    text?: unknown;
+    model?: unknown;
+    effort?: unknown;
+    approvals?: unknown;
+  }): Promise<Thread> {
     const text = message(input.text);
-    const { model, effort } = input;
+    const { model, effort, approvals = 'ask' } = input;
+    if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
     if (typeof model !== 'string' || !VALUE.test(model)) throw new ThreadError(400, 'Pick a model.');
     if (effort != null && (typeof effort !== 'string' || !VALUE.test(effort))) {
       throw new ThreadError(400, 'Pick a reasoning level.');
@@ -453,7 +591,7 @@ export function createThreads({
         model,
         effort: effort && effort !== 'default' ? effort : null,
         harness: 'claude',
-        approvals: 'full',
+        approvals,
         status: 'working',
       })
       .returning()
@@ -477,6 +615,7 @@ export function createThreads({
     try {
       sessions.delete(id);
       waiting.get(id)?.();
+      closeAsks(id);
       // Removing the sandbox ends a running turn, so the wait below is short.
       await sb.remove(container);
       await chains.get(id);
@@ -484,7 +623,7 @@ export function createThreads({
       await sb.removeVolume(home);
       await sb.removeVolume(work);
       db.delete(threads).where(eq(threads.id, id)).run();
-      for (const map of [chains, pending, generation]) map.delete(id);
+      for (const map of [chains, pending, generation, asks]) map.delete(id);
       failed.delete(id);
       broadcast({ type: 'thread_deleted', threadId: id });
     } finally {
@@ -528,7 +667,11 @@ export function createThreads({
       await syncLogin(home);
       await sb.create(container, { home }, true);
       await sb.start(container);
-      const acp = await connect(container, () => {});
+      const acp = await connect(container, {
+        onUpdate: () => {},
+        onPermission: () => null,
+        onQuestion: () => ({ action: 'cancel' }),
+      });
       remember(await acp.call('session/new', SESSION));
     } finally {
       await sb.remove(container);
@@ -556,10 +699,15 @@ export function createThreads({
 
   // Sessions live in this process, so sandboxes and turns from an earlier run are over.
   function start() {
-    for (const { id } of db.select().from(threads).where(eq(threads.status, 'working')).all()) {
+    for (const { id } of db
+      .select()
+      .from(threads)
+      .where(inArray(threads.status, ['working', 'needs_you']))
+      .all()) {
       for (const item of saved(id).values()) {
         if (item.kind === 'user' && item.state === 'queued') save(id, { ...item, state: 'dropped' });
         if (item.kind === 'tool' && item.status !== 'completed') save(id, { ...item, status: 'failed' });
+        if (item.kind === 'request' && item.answer === undefined) save(id, { ...item, answer: 'No answer' });
       }
       save(id, {
         id: randomUUID(),
@@ -577,6 +725,7 @@ export function createThreads({
     sessions.clear();
     for (const timer of idleTimers.values()) clearTimeout(timer);
     for (const wake of [...waiting.values()]) wake();
+    for (const id of asks.keys()) closeAsks(id);
     await sb.removeThreadContainers().catch(() => {});
     // A login renewed in a sandbox that just went must not be lost with it.
     for (const id of holders.keys()) await syncLogin(names(id).home).catch(() => {});
@@ -590,6 +739,8 @@ export function createThreads({
     send,
     stop,
     markRead,
+    respond,
+    setApprovals,
     remove,
     loginChanged,
     start,
@@ -622,6 +773,13 @@ export function threadRoutes(t: Threads) {
       t.markRead(c.req.param('id'), (await c.req.json().catch(() => ({}))).at);
       return c.body(null, 204);
     })
+    .post('/:id/requests/:requestId', async (c) => {
+      t.respond(c.req.param('id'), c.req.param('requestId'), await c.req.json().catch(() => ({})));
+      return c.body(null, 204);
+    })
+    .patch('/:id', async (c) =>
+      c.json(await t.setApprovals(c.req.param('id'), (await c.req.json().catch(() => ({}))).approvals)),
+    )
     .delete('/:id', async (c) => {
       await t.remove(c.req.param('id'));
       return c.body(null, 204);
