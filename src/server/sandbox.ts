@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PassThrough, type Readable, type Writable } from 'node:stream';
+import { PassThrough, Readable, type Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import Docker from 'dockerode';
 
@@ -210,34 +210,26 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
   // Fills an empty workspace volume with a repo: the bundle's branch, checked out on a new work branch.
   // A helper that mounts only that volume does it, so it works for read-only and stopped sandboxes.
   // A workspace that was already filled is left alone.
-  // The helper runs under `name`, the thread's own container name, so stopping the thread ends it.
-  async function seed(
+  // Runs a script in a helper that mounts only a workspace, with `input` as what it reads.
+  // Removing the container `name` ends it.
+  async function feed(
     name: string,
     workspace: string,
-    // Called once the helper is ready to read: output of a finished git that nobody reads is thrown away.
-    bundle: () => Readable,
-    repo: { branch: string; work: string; name: string; email: string; format: string },
+    script: string,
+    env: string[],
+    // Called once the helper is ready to read: output of a finished process that nobody reads is thrown away.
+    input: () => Readable,
+    what: string,
   ) {
-    const script = `cd /workspace
-[ "$(git config frencrew.seeded 2>/dev/null)" = true ] && exit 0
-find . -mindepth 1 -delete
-git init -q --object-format="$FORMAT" . && cat > .git/in.bundle &&
-git fetch -q .git/in.bundle "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" && rm .git/in.bundle &&
-git checkout -q -b "$WORK" "origin/$BRANCH" &&
-git config user.name "$NAME" && git config user.email "$EMAIL" && git config frencrew.seeded true`;
+    // One left behind by a server that stopped mid-copy would hold the name.
+    await remove(name);
     const container = await docker.createContainer({
       name,
       Image: await ensureImage(),
-      Labels: labels,
+      Labels: { ...labels, [THREAD_LABEL]: 'true' },
       User: 'agent',
       Entrypoint: ['sh', '-c', script],
-      Env: [
-        `BRANCH=${repo.branch}`,
-        `WORK=${repo.work}`,
-        `NAME=${repo.name}`,
-        `EMAIL=${repo.email}`,
-        `FORMAT=${repo.format}`,
-      ],
+      Env: env,
       AttachStdin: true,
       OpenStdin: true,
       StdinOnce: true,
@@ -249,17 +241,31 @@ git config user.name "$NAME" && git config user.email "$EMAIL" && git config fre
       },
     });
     let source: Readable | undefined;
+    let unread: Error | undefined;
     try {
       const stdin = await container.attach({ stream: true, stdin: true, hijack: true });
-      // The helper stops reading when the workspace is already filled.
+      // The helper may stop reading early.
       stdin.on('error', () => {});
       await container.start();
-      source = bundle();
+      source = input();
+      // Input that cannot be read ends the helper, which would otherwise wait for the rest.
+      source.on('error', (error) => {
+        unread = error;
+        remove(name).catch(() => {});
+      });
       source.pipe(stdin);
-      if ((await container.wait()).StatusCode !== 0) {
-        const said = (await container.logs({ stdout: true, stderr: true })).toString('latin1');
+      const status = await container.wait().then(
+        (ended) => ended.StatusCode,
+        () => -1,
+      );
+      if (unread) throw new Error(`${what} failed: ${unread.message}`);
+      if (status !== 0) {
+        const said = await container.logs({ stdout: true, stderr: true }).then(
+          (log) => log.toString('latin1'),
+          () => '',
+        );
         throw new Error(
-          `copying the repo into the sandbox failed: ${said
+          `${what} failed: ${said
             .replace(/[^ -~]+/g, ' ')
             .trim()
             .slice(-300)}`,
@@ -271,12 +277,68 @@ git config user.name "$NAME" && git config user.email "$EMAIL" && git config fre
     }
   }
 
+  // Fills a project thread's workspace from a bundle of its branch, unless that was done before.
+  // Attached files are kept out of git there, so they are not committed by accident.
+  // The helper runs under the thread's own container name, so stopping the thread ends it.
+  async function seed(
+    name: string,
+    workspace: string,
+    bundle: () => Readable,
+    repo: { branch: string; work: string; name: string; email: string; format: string },
+  ) {
+    const script = `cd /workspace
+[ "$(git config frencrew.seeded 2>/dev/null)" = true ] && exit 0
+find . -mindepth 1 -delete
+git init -q --object-format="$FORMAT" . && cat > .git/in.bundle &&
+git fetch -q .git/in.bundle "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" && rm .git/in.bundle &&
+git checkout -q -b "$WORK" "origin/$BRANCH" &&
+git config user.name "$NAME" && git config user.email "$EMAIL" &&
+echo attachments/ >> .git/info/exclude && git config frencrew.seeded true`;
+    const env = [
+      `BRANCH=${repo.branch}`,
+      `WORK=${repo.work}`,
+      `NAME=${repo.name}`,
+      `EMAIL=${repo.email}`,
+      `FORMAT=${repo.format}`,
+    ];
+    await feed(name, workspace, script, env, bundle, 'copying the repo into the sandbox');
+  }
+
+  // Writes files into the workspace's `attachments` folder. `name` must already be a plain file name.
+  // The helper is told each file's size and name on a line, followed by exactly that many bytes.
+  // The workspace is the agent's or a repo's, so a link in the way is replaced, never written through.
+  async function attach(
+    name: string,
+    workspace: string,
+    files: { name: string; size: number; open: () => Readable }[],
+  ) {
+    const script = `cd /workspace || exit 1
+[ -L attachments ] && { echo "attachments is a link, not a folder"; exit 1; }
+mkdir -p attachments && cd attachments || exit 1
+while IFS= read -r line; do
+  name=\${line#* }
+  rm -f "./$name" && head -c "\${line%% *}" > "./$name" || exit 1
+done`;
+    const input = () =>
+      Readable.from(
+        (async function* () {
+          for (const file of files) {
+            yield Buffer.from(`${file.size} ${file.name}\n`);
+            yield* file.open();
+          }
+        })(),
+      );
+    await feed(name, workspace, script, [], input, 'copying the attached files');
+  }
+
   async function remove(name: string) {
     await docker
       .getContainer(name)
       .remove({ force: true })
       .catch((error) => {
-        if (error.statusCode !== 404) throw error;
+        // Gone already, or on its way out because someone else removed it.
+        const going = error.statusCode === 409 && /already in progress/.test(error.message);
+        if (error.statusCode !== 404 && !going) throw error;
       });
   }
 
@@ -363,6 +425,7 @@ git config user.name "$NAME" && git config user.email "$EMAIL" && git config fre
     start,
     ensureProxy,
     seed,
+    attach,
     remove,
     removeVolume,
     removeThreadContainers,

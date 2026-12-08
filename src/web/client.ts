@@ -24,6 +24,17 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   return (res.status === 202 || res.status === 204 ? undefined : await res.json()) as T;
 }
 
+// Hands a file to the server and gives the id a message names it by.
+export async function upload(file: File): Promise<string> {
+  const res = await fetch(`/api/threads/uploads?name=${encodeURIComponent(file.name)}`, {
+    method: 'POST',
+    body: file,
+  });
+  const body = (await res.json().catch(() => null)) as { id?: string; error?: string } | null;
+  if (!res.ok || !body?.id) throw new ApiError(res.status, `${file.name}: ${body?.error ?? res.statusText}`);
+  return body.id;
+}
+
 type Store = {
   threads: Thread[];
   projects: Project[];
