@@ -2,7 +2,7 @@ import { LoaderCircle, MessageSquarePlus, Pencil, RefreshCw, X } from 'lucide-re
 import { useCallback, useEffect, useState } from 'react';
 import type { Diff, DiffFile } from '../shared/types.ts';
 import { api } from './client.ts';
-import { type Comment, type Place, places, reviewMessage, sameLine, useReview } from './review.ts';
+import { type Comment, type Place, places, sameLine, useReview } from './review.ts';
 
 const LABEL = { added: 'new', deleted: 'deleted', renamed: 'renamed', modified: '' };
 const tint = (line: string) =>
@@ -24,16 +24,21 @@ function Counts({ added, removed }: { added: number; removed: number }) {
 }
 
 // Where a comment is written or changed. Ctrl+Enter saves, Escape leaves.
-function Editor(props: { start: string; onSave: (body: string) => void; onCancel: () => void }) {
-  const [body, setBody] = useState(props.start);
-  const save = () => body.trim() && props.onSave(body.trim());
+function Editor(props: {
+  body: string;
+  onChange: (body: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const { body } = props;
+  const save = () => body.trim() && props.onSave();
   return (
     <div className="flex flex-col gap-2 font-sans">
       <textarea
         // biome-ignore lint/a11y/noAutofocus: opened by the click that asked to write here
         autoFocus
         value={body}
-        onChange={(event) => setBody(event.target.value)}
+        onChange={(event) => props.onChange(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) save();
           if (event.key === 'Escape') props.onCancel();
@@ -104,8 +109,31 @@ function Saved(props: { comment: Comment; about?: boolean; onEdit?: () => void; 
 
 function FileDiff({ file, threadId, comments }: { file: DiffFile; threadId: string; comments: Comment[] }) {
   const { put, drop } = useReview();
-  // The line being written on, and the comment being changed there, if it is one.
-  const [writing, setWriting] = useState<{ place: Place; comment?: Comment } | null>(null);
+  // The line being written on, what is written so far, and the comment being changed, if it is one.
+  // Kept here, above the lines, so that reading the diff again does not lose it.
+  const [writing, setWriting] = useState<{ place: Place; body: string; comment?: Comment } | null>(null);
+  const where = file.hunks.map(places);
+  const editor = writing && (
+    <Editor
+      body={writing.body}
+      onChange={(body) => setWriting({ ...writing, body })}
+      onCancel={() => setWriting(null)}
+      onSave={() => {
+        const { side, line, code, near } = writing.place;
+        put(threadId, {
+          id: writing.comment?.id ?? crypto.randomUUID(),
+          path: file.path,
+          from: file.from,
+          side,
+          line,
+          code,
+          near,
+          body: writing.body.trim(),
+        });
+        setWriting(null);
+      }}
+    />
+  );
   const at = (place: Place) => (other: Place) =>
     sameLine({ ...place, path: file.path }, { ...other, path: file.path });
   return (
@@ -135,14 +163,23 @@ function FileDiff({ file, threadId, comments }: { file: DiffFile; threadId: stri
         <div className="@container overflow-x-auto border-t border-border font-mono text-xs leading-5">
           {/* As wide as the longest line, so a tint reaches the end of every line when scrolled. */}
           <div className="w-max min-w-full">
-            {file.hunks.map((hunk) => {
-              const where = places(hunk);
+            {writing && !where.flat().some((place) => place && at(place)(writing.place)) && (
+              <div className="sticky left-0 flex w-[min(40rem,100cqw)] flex-col gap-2 p-2">
+                <p className="font-sans text-xs text-muted-foreground">
+                  {writing.place.side === 'old' ? 'Removed line' : 'Line'} {writing.place.line} has changed
+                  since you started writing. Your comment is still sent.
+                </p>
+                {editor}
+              </div>
+            )}
+            {file.hunks.map((hunk, number) => {
+              const here = where[number] ?? [];
               return (
                 <div key={hunk.header}>
                   <div className="bg-muted px-3 text-muted-foreground">{hunk.header}</div>
                   {hunk.lines.map((line, index) => {
-                    const place = where[index];
-                    const here = place ? comments.filter(at(place)) : [];
+                    const place = here[index];
+                    const saved = place ? comments.filter(at(place)) : [];
                     const open = place && writing && at(place)(writing.place) ? writing : null;
                     return (
                       // biome-ignore lint/suspicious/noArrayIndexKey: lines of a hunk never reorder
@@ -151,7 +188,7 @@ function FileDiff({ file, threadId, comments }: { file: DiffFile; threadId: stri
                           {place ? (
                             <button
                               type="button"
-                              onClick={() => setWriting({ place })}
+                              onClick={() => setWriting({ place, body: '' })}
                               aria-label={`Comment on ${place.side === 'old' ? 'removed line' : 'line'} ${place.line}`}
                               title="Comment on this line"
                               className="sticky left-0 flex w-12 shrink-0 select-none items-center justify-end gap-1 bg-background/80 pr-2 text-muted-foreground hover:text-foreground"
@@ -168,35 +205,20 @@ function FileDiff({ file, threadId, comments }: { file: DiffFile; threadId: stri
                           )}
                           <span className="whitespace-pre px-2">{line || ' '}</span>
                         </div>
-                        {(here.length > 0 || open) && (
+                        {(saved.length > 0 || open) && (
                           // As wide as what is in view, and stays there when a long line is scrolled sideways.
                           <div className="sticky left-0 flex w-[min(40rem,100cqw)] flex-col gap-2 py-2 pl-12 pr-2">
-                            {here
+                            {saved
                               .filter((comment) => comment.id !== open?.comment?.id)
                               .map((comment) => (
                                 <Saved
                                   key={comment.id}
                                   comment={comment}
-                                  onEdit={() => setWriting({ place: comment, comment })}
+                                  onEdit={() => setWriting({ place: comment, comment, body: comment.body })}
                                   onRemove={() => drop(threadId, comment.id)}
                                 />
                               ))}
-                            {open && place && (
-                              <Editor
-                                key={open.comment?.id ?? 'new'}
-                                start={open.comment?.body ?? ''}
-                                onCancel={() => setWriting(null)}
-                                onSave={(body) => {
-                                  put(threadId, {
-                                    id: open.comment?.id ?? crypto.randomUUID(),
-                                    path: file.path,
-                                    ...place,
-                                    body,
-                                  });
-                                  setWriting(null);
-                                }}
-                              />
-                            )}
+                            {open && editor}
                           </div>
                         )}
                       </div>
@@ -226,27 +248,15 @@ export function DiffPanel(props: {
   const [diff, setDiff] = useState<Diff | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [sending, setSending] = useState(false);
   const comments = useReview((state) => state.comments[threadId]) ?? NONE;
-  const { drop, clear } = useReview();
-
-  const send = async () => {
-    setSending(true);
-    try {
-      await api('POST', `/api/threads/${threadId}/messages`, {
-        text: reviewMessage(comments),
-        attachments: [],
-      });
-      clear(
-        threadId,
-        comments.map((comment) => comment.id),
-      );
-      setError('');
-    } catch (e) {
-      setError((e as Error).message);
-    }
-    setSending(false);
-  };
+  const sending = useReview((state) => state.sending[threadId]) ?? false;
+  const unsent = useReview((state) => state.failed[threadId]) ?? '';
+  const review = useReview();
+  const { drop } = review;
+  const send = () =>
+    review.send(threadId, (text) =>
+      api('POST', `/api/threads/${threadId}/messages`, { text, attachments: [] }),
+    );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -318,6 +328,7 @@ export function DiffPanel(props: {
       </header>
       <div className="flex flex-1 flex-col gap-3 overflow-auto p-4">
         {error && <p className="text-sm text-red-600">{error}</p>}
+        {unsent && <p className="text-sm text-red-600">Your comments were not sent: {unsent}</p>}
         {!diff && !error && <p className="text-sm text-muted-foreground">Reading the changes…</p>}
         {diff && files.length === 0 && (
           <p className="text-sm text-muted-foreground">
