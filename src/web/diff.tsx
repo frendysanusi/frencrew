@@ -361,6 +361,8 @@ const NONE: Comment[] = [];
 export function DiffPanel(props: {
   threadId: string;
   title: string;
+  // What the CLI of this conversation is called.
+  who: string;
   working: boolean;
   terminal: boolean;
   onClose: () => void;
@@ -426,7 +428,9 @@ export function DiffPanel(props: {
             type="button"
             onClick={send}
             disabled={sending || terminal}
-            title={terminal ? 'Close the terminal first.' : 'Send your comments to Claude as one message'}
+            title={
+              terminal ? 'Close the terminal first.' : `Send your comments to ${props.who} as one message`
+            }
             className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
           >
             {comments.length === 1 ? 'Send 1 comment' : `Send ${comments.length} comments`}
@@ -438,7 +442,7 @@ export function DiffPanel(props: {
           disabled={bringing || working || terminal || files.length === 0}
           title={
             working
-              ? 'Wait until Claude has finished.'
+              ? `Wait until ${props.who} has finished.`
               : terminal
                 ? 'Close the terminal first.'
                 : files.length === 0
@@ -510,7 +514,7 @@ export function DiffPanel(props: {
         )}
         {working && diff && (
           <p className="text-xs text-muted-foreground">
-            Claude is working. This is read again when it finishes.
+            {props.who} is working. This is read again when it finishes.
           </p>
         )}
         {terminal && !working && diff && (

@@ -65,6 +65,10 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
       await sandboxes.ensureImage();
       return (await signIn.status()).claude;
     },
+    codexSignedIn: async () => {
+      await sandboxes.ensureImage();
+      return (await signIn.status()).codex;
+    },
   });
   threads.start();
   const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null, signIn, threads, projects, skills);
