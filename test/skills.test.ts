@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, describe as suite } from 'vitest';
@@ -68,8 +68,36 @@ suite('skills', () => {
 
     const found = scan(folder);
     expect([...found.keys()].sort()).toEqual(['nested', 'top']);
-    expect(found.get('top')).toEqual({ path: join(folder, 'top'), description: 'What top is for.' });
+    expect(found.get('top')).toEqual({
+      path: join(folder, 'top'),
+      description: 'What top is for.',
+      readable: true,
+    });
     expect(scan(join(folder, 'nowhere')).size).toBe(0);
+
+    // Nor a `skills` folder, or the folder itself, that has become a link to somewhere else.
+    const sly = temp('sly');
+    symlinkSync(elsewhere, join(sly, 'skills'));
+    expect(scan(sly).size).toBe(0);
+    const swapped = join(temp('swapped'), 'folder');
+    symlinkSync(elsewhere, swapped);
+    expect(scan(swapped).size).toBe(0);
+  });
+
+  it('says so when the sandbox, which runs as another user, cannot read a skill', async () => {
+    const t = setup();
+    const folder = temp('folder');
+    for (const name of ['open', 'closed-folder', 'closed-file']) skill(folder, name);
+    chmodSync(join(folder, 'closed-folder'), 0o700);
+    chmodSync(join(folder, 'closed-file', 'SKILL.md'), 0o600);
+    const added = (await t.call('POST', '', { path: folder })).body as SkillFolder;
+    expect(added.skills.map((s) => [s.name, Boolean(s.error)])).toEqual([
+      ['closed-file', true],
+      ['closed-folder', true],
+      ['open', false],
+    ]);
+    expect(added.skills[0]?.error).toContain('chmod');
+    expect(t.names(null)).toEqual(['open']);
   });
 
   it('adds a folder by its path, and removes only its record', async () => {

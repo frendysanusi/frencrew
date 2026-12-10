@@ -7,8 +7,13 @@ const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm
 const WHERE: Record<SkillScope, string> = { all: 'Everywhere', projects: 'Chosen projects', off: 'Off' };
 
 // One skill and where it applies. Picking projects saves on every tick.
-function SkillRow(props: { skill: Skill; save: (scope: SkillScope, projectIds: string[]) => void }) {
-  const { skill, save } = props;
+// `busy`: a change is being saved, and the next one must start from its result.
+function SkillRow(props: {
+  skill: Skill;
+  busy: boolean;
+  save: (scope: SkillScope, projectIds: string[]) => void;
+}) {
+  const { skill, busy, save } = props;
   const projects = useStore((state) => state.projects);
   return (
     <li className="flex flex-col gap-2 px-4 py-3">
@@ -20,13 +25,14 @@ function SkillRow(props: { skill: Skill; save: (scope: SkillScope, projectIds: s
           </div>
         </div>
         {skill.hiddenBy ? (
-          <span className="shrink-0 text-xs text-muted-foreground">
+          <span className="max-w-[50%] break-all text-right text-xs text-muted-foreground">
             Not used: {skill.hiddenBy === 'frencrew' ? 'frencrew has' : `${skill.hiddenBy} has`} a skill of
             this name
           </span>
         ) : (
           <select
             value={skill.scope}
+            disabled={busy}
             onChange={(event) => save(event.target.value as SkillScope, skill.projectIds)}
             aria-label={`Where ${skill.name} applies`}
             className={`${field} shrink-0`}
@@ -39,6 +45,7 @@ function SkillRow(props: { skill: Skill; save: (scope: SkillScope, projectIds: s
           </select>
         )}
       </div>
+      {skill.error && <p className="break-all text-sm text-red-600">{skill.error}</p>}
       {!skill.hiddenBy && skill.scope === 'projects' && (
         <fieldset className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           <legend className="sr-only">Projects {skill.name} applies to</legend>
@@ -52,6 +59,7 @@ function SkillRow(props: { skill: Skill; save: (scope: SkillScope, projectIds: s
                 <input
                   type="checkbox"
                   checked={on}
+                  disabled={busy}
                   onChange={() =>
                     save(
                       'projects',
@@ -179,6 +187,7 @@ export function SkillsSection() {
               <SkillRow
                 key={skill.name}
                 skill={skill}
+                busy={busy}
                 save={(scope, projectIds) =>
                   run(() =>
                     api('PUT', `/api/skills/${folder.id}/${encodeURIComponent(skill.name)}`, {

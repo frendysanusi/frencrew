@@ -115,6 +115,8 @@ export type Skill = {
   scope: SkillScope;
   projectIds: string[];
   hiddenBy?: string;
+  // Why no conversation gets it, whatever is chosen for it.
+  error?: string;
 };
 
 // A folder of skills on this computer. `error`: why it cannot be read.

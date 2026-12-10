@@ -136,9 +136,11 @@ describe("the user's own skills", () => {
     expect(await look('ls /skills-user')).toBe('company\npersonal');
     expect(await look('find / -name secret.txt 2>/dev/null')).toBe('');
 
-    // The same conversation later, when one skill no longer applies to it.
+    // The same conversation later, when one skill no longer applies to it. A link of the agent's
+    // own, to somewhere that is not there right now, is left alone.
+    await look('ln -s /workspace/not-yet ~/.claude/skills/own');
     await start([skill('personal')]);
-    expect(await look('ls ~/.claude/skills; ls ~/.codex/skills')).toBe('personal\npersonal');
+    expect(await look('ls ~/.claude/skills; ls ~/.codex/skills')).toBe('own\npersonal\npersonal');
 
     // A skill whose folder is gone makes no folder on this computer, and stops the start.
     await sb.remove(name);

@@ -35,11 +35,16 @@ export function describe(text: string) {
 
 // The skills in a folder: each folder with a SKILL.md in it, directly inside or under `skills/`.
 // A link is never followed, so a skill is always part of the folder that was added.
+// `readable`: by the sandbox, which runs as another user than the one the files belong to.
+// Only the skill's own folder is mounted there, so the folders above it do not matter.
 export function scan(folder: string) {
-  const found = new Map<string, { path: string; description: string }>();
+  const found = new Map<string, { path: string; description: string; readable: boolean }>();
+  const others = (path: string, bits: number) => (lstatSync(path).mode & bits) === bits;
   for (const parent of [folder, join(folder, 'skills')]) {
     let names: string[];
     try {
+      // Still the folder that was added, and not a link to another one.
+      if (realpathSync(folder) !== folder || !lstatSync(parent).isDirectory()) continue;
       names = readdirSync(parent).sort();
     } catch {
       continue;
@@ -49,7 +54,11 @@ export function scan(folder: string) {
       try {
         if (!NAME.test(name) || found.has(name) || !lstatSync(path).isDirectory()) continue;
         if (!lstatSync(join(path, 'SKILL.md')).isFile()) continue;
-        found.set(name, { path, description: describe(readFileSync(join(path, 'SKILL.md'), 'utf8')) });
+        found.set(name, {
+          path,
+          description: describe(readFileSync(join(path, 'SKILL.md'), 'utf8')),
+          readable: others(path, 0o005) && others(join(path, 'SKILL.md'), 0o004),
+        });
       } catch {}
     }
   }
@@ -84,7 +93,7 @@ export function createSkills(db: BetterSQLite3Database<typeof schema>, own: stri
         } catch {
           readable = false;
         }
-        const here: Skill[] = [...scan(folder.path)].map(([name, { description }]) => {
+        const here: Skill[] = [...scan(folder.path)].map(([name, { path, description, readable }]) => {
           const mine = (row: { folderId: string; name: string }) =>
             row.folderId === folder.id && row.name === name;
           const hiddenBy = taken.get(name);
@@ -95,6 +104,9 @@ export function createSkills(db: BetterSQLite3Database<typeof schema>, own: stri
             scope: chosen.find(mine)?.scope ?? folder.scope,
             projectIds: limits.filter(mine).map((row) => row.projectId),
             ...(hiddenBy && { hiddenBy }),
+            ...(!readable && {
+              error: `A sandbox cannot read this skill: its files are closed to other users. To open them: chmod -R o+rX ${path}`,
+            }),
           };
         });
         return {
@@ -184,6 +196,7 @@ export function createSkills(db: BetterSQLite3Database<typeof schema>, own: stri
         .filter(
           (skill) =>
             !skill.hiddenBy &&
+            !skill.error &&
             (skill.scope === 'all' ||
               (skill.scope === 'projects' && projectId !== null && skill.projectIds.includes(projectId))),
         )
