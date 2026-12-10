@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import Docker from 'dockerode';
 
 const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
-const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
+export const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
 const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh', 'proxy.mjs'];
 const IMAGE_REPO = 'frencrew-sandbox';
 const THREAD_LABEL = 'frencrew.thread';
@@ -117,6 +117,8 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     volumes: { home: string; workspace?: string },
     thread = false,
     access: Access = {},
+    // The user's own skills for this sandbox, each a folder on this computer.
+    skills: { name: string; path: string }[] = [],
   ) {
     await ensureNetwork(access.offline ? offline : network);
     const binds = [`${volumes.home}:/home/agent`, `${SKILLS_DIR}:/skills:ro`];
@@ -134,6 +136,13 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
       HostConfig: {
         ...LOCKED,
         Binds: binds,
+        // Unlike a bind written as text, this makes no folder where one is missing, and takes any path.
+        Mounts: skills.map((skill) => ({
+          Type: 'bind' as const,
+          Source: skill.path,
+          Target: `/skills-user/${skill.name}`,
+          ReadOnly: true,
+        })),
         NetworkMode: access.offline ? offline : network,
         Tmpfs: { '/tmp': 'rw,exec,nosuid,size=512m' },
         Memory: 2 ** 30,

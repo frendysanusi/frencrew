@@ -48,7 +48,15 @@ describe('first start', () => {
       .map((row) => (row as { name: string }).name)
       .sort();
     db.close();
-    expect(tables).toEqual(['automations', 'events', 'projects', 'threads']);
+    expect(tables).toEqual([
+      'automations',
+      'events',
+      'projects',
+      'skill_folders',
+      'skill_projects',
+      'skills',
+      'threads',
+    ]);
   });
 
   it('listens on 127.0.0.1 only and prints a local login link', () => {

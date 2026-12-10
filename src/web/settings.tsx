@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Cli, SignInStart, SignInStatus } from '../shared/types.ts';
 import { api } from './client.ts';
+import { SkillsSection } from './skills.tsx';
 
 const CLIS: { cli: Cli; label: string }[] = [
   { cli: 'claude', label: 'Claude' },
@@ -60,6 +61,7 @@ export function SettingsPage() {
           </li>
         ))}
       </ul>
+      <SkillsSection />
       {active && (
         <SignInDialog
           cli={active}
