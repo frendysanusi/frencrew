@@ -240,7 +240,9 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
     );
     const name = branchName(title) || 'frencrew';
     // Also free of names it would sit inside or hold, as `a` and `a/b` cannot both be branches.
-    const free = (candidate: string) =>
+    // Nor a name that points at another branch, which is not among the refs when that one is gone.
+    const free = async (candidate: string) =>
+      !(await git(path, 'symbolic-ref', '-q', `refs/heads/${candidate}`).catch(() => '')) &&
       ![...taken].some(
         (ref) =>
           `${ref}/`.startsWith(`refs/heads/${candidate}/`) ||
@@ -248,7 +250,7 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
       );
     for (let n = 1; ; n++) {
       const candidate = n === 1 ? name : `${name}-${n}`;
-      if (free(candidate)) return candidate;
+      if (await free(candidate)) return candidate;
     }
   }
 

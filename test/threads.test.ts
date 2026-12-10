@@ -956,6 +956,7 @@ describe('threads API', () => {
         packed: `test-thread-${id}-work c0ffee Dev One <dev@example.com> Add things\n\nAnd more.`,
       },
     ]);
+    t.brought.length = 0;
 
     // What the form starts from: a free name, and what the agent wrote on its commits.
     const draft = async () =>
@@ -967,6 +968,11 @@ describe('threads API', () => {
     expect((await draft()).message).toBe('Add subtract\n\nCo-Authored-By: Claude');
     t.opts.commits = ['Add subtract\n\nMore.', 'Fix typo'];
     expect((await draft()).message).toBe(`${title}\n\n- Add subtract\n- Fix typo`);
+
+    // A suggestion is never longer than what is accepted.
+    t.opts.commits = ['x'.repeat(9000)];
+    const long = await draft();
+    expect((await bring('long', long.message)).status).toBe(201);
 
     expect((await bring('main')).status).toBe(409);
     expect((await bring('y', '  ')).status).toBe(400);

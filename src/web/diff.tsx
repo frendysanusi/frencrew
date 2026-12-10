@@ -1,5 +1,5 @@
 import { GitBranchPlus, LoaderCircle, MessageSquarePlus, Pencil, RefreshCw, X } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import type { Diff, DiffFile } from '../shared/types.ts';
 import { api } from './client.ts';
 import { type Comment, type Place, places, sameLine, shellWord, useReview } from './review.ts';
@@ -241,15 +241,17 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
   const [branch, setBranch] = useState('');
   const [message, setMessage] = useState('');
   const [suggested, setSuggested] = useState(false);
+  // Asked for once per opening: a title that changes meanwhile must not undo what was typed.
+  const title = useRef(props.title);
   useEffect(() => {
     api<{ branch: string; message: string }>('GET', `/api/threads/${props.threadId}/bring`)
-      .catch(() => ({ branch: '', message: props.title }))
+      .catch(() => ({ branch: '', message: title.current }))
       .then((draft) => {
         setBranch(draft.branch);
         setMessage(draft.message);
         setSuggested(true);
       });
-  }, [props.threadId, props.title]);
+  }, [props.threadId]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [made, setMade] = useState('');
