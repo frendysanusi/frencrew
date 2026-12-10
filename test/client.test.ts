@@ -5,6 +5,7 @@ import { useStore } from '../src/web/client.ts';
 const thread = (id: string): Thread => ({
   id,
   title: id,
+  harness: 'claude',
   model: 'haiku',
   effort: null,
   status: 'done',

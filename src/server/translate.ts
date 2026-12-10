@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Question, TimelineItem } from '../shared/types.ts';
 
 const CAP = 100_000;
@@ -8,8 +9,14 @@ const STATUSES = new Set<string>(['pending', 'in_progress', 'completed', 'failed
 
 // The items of one turn that are still changing.
 // `message` is the open answer's item id. `parts` counts the items each adapter message became.
-export type Turn = { open: Map<string, TimelineItem>; message: string | null; parts: Map<string, number> };
-export const newTurn = (): Turn => ({ open: new Map(), message: null, parts: new Map() });
+// `id` names the answers that come without a message id, which Codex's to a slash command do.
+export type Turn = {
+  id: string;
+  open: Map<string, TimelineItem>;
+  message: string | null;
+  parts: Map<string, number>;
+};
+export const newTurn = (): Turn => ({ id: randomUUID(), open: new Map(), message: null, parts: new Map() });
 
 export type Change =
   | { title: string }
@@ -52,6 +59,11 @@ function patchTool(tool: Tool, update: Update) {
     tool.output = cap(output);
     delete tool.text;
   }
+  // Codex sends what a command prints piece by piece.
+  const printed = str(
+    ((update._meta as Update | undefined)?.terminal_output_delta as Update | undefined)?.data,
+  );
+  if (printed) tool.output = cap((tool.output ?? '') + printed);
 }
 
 function closeMessage(turn: Turn): Change[] {
@@ -73,7 +85,7 @@ export function translate(turn: Turn, update: Update): Change[] {
       const content = update.content as Update | undefined;
       const text = content?.type === 'text' ? str(content.text) : undefined;
       if (!text) return [];
-      const source = str(update.messageId) ?? 'message';
+      const source = str(update.messageId) ?? `message-${turn.id}`;
       const part = turn.parts.get(source) ?? 0;
       // The adapter keeps one message id for text before and after a tool call. Each stretch is its own item.
       const partId = (n: number) => (n > 1 ? `${source}#${n}` : source);
@@ -141,7 +153,11 @@ export function readQuestions(form: { message?: unknown; requestedSchema?: { pro
 
 // The turn is over: whatever is still open is as complete as it gets.
 export function finish(turn: Turn): Change[] {
-  const changes = [...turn.open.values()].map((item) => ({ item, done: true }));
+  const changes = [...turn.open.values()].map((item) => {
+    // Codex says nothing more about a command that Stop cut short.
+    if (item.kind === 'tool' && item.status !== 'completed') item.status = 'failed';
+    return { item, done: true };
+  });
   turn.open.clear();
   turn.message = null;
   return changes;

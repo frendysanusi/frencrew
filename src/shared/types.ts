@@ -19,6 +19,8 @@ export type SignInStatus = {
 export type SignInStart = { url: string; code?: string };
 
 export type Thread = {
+  // Which CLI runs the conversation.
+  harness: Cli;
   id: string;
   title: string;
   model: string;
@@ -83,9 +85,15 @@ export type Question = {
 // `optionId` answers a request for leave. `answers` answers questions, by key, and none is a skip.
 export type RequestAnswer = { optionId?: string; answers?: Record<string, string | string[]> };
 
-export type Choice = { value: string; name: string; description?: string };
+// `efforts`: the reasoning levels a model takes, when its CLI says so per model.
+export type Choice = { value: string; name: string; description?: string; efforts?: string[] };
 
-export type ThreadOptions = { models: Choice[]; efforts: Choice[] };
+// The models and reasoning levels a CLI offers. `codex` is there when Codex is signed in.
+export type ThreadOptions = {
+  models: Choice[];
+  efforts: Choice[];
+  codex?: { models: Choice[]; efforts: Choice[] };
+};
 
 export type ThreadDetail = { thread: Thread; items: TimelineItem[] };
 
