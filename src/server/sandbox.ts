@@ -215,6 +215,20 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
   // A workspace that was already filled is left alone.
   // Runs a script in a helper that mounts only a workspace, with `input` as what it reads.
   // Removing the container `name` ends it.
+  // What a container that ran without a terminal wrote. Docker frames it: a type byte (1 for
+  // output, 2 for errors), three zeros, a length, then that many bytes.
+  async function written(container: Docker.Container) {
+    const log = (await container.logs({ stdout: true, stderr: true })) as unknown as Buffer;
+    const said: Record<number, Buffer[]> = { 1: [], 2: [] };
+    for (let at = 0; at + 8 <= log.length; ) {
+      const size = log.readUInt32BE(at + 4);
+      said[log[at] as number]?.push(log.subarray(at + 8, at + 8 + size));
+      at += 8 + size;
+    }
+    return { output: Buffer.concat(said[1] ?? []), error: Buffer.concat(said[2] ?? []).toString() };
+  }
+
+  // Returns what the script wrote.
   async function feed(
     name: string,
     workspace: string,
@@ -274,6 +288,7 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
             .slice(-300)}`,
         );
       }
+      return (await written(container)).output.toString();
     } finally {
       source?.destroy();
       await remove(name);
@@ -281,6 +296,7 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
   }
 
   // Fills a project thread's workspace from a bundle of its branch, unless that was done before.
+  // Returns the commit the workspace started from, which is the bundle's only when it was just filled.
   // Attached files are kept out of git there, so they are not committed by accident.
   // The helper runs under the thread's own container name, so stopping the thread ends it.
   async function seed(
@@ -290,13 +306,15 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     repo: { branch: string; work: string; name: string; email: string; format: string },
   ) {
     const script = `cd /workspace
-[ "$(git config frencrew.seeded 2>/dev/null)" = true ] && exit 0
+if [ "$(git config frencrew.seeded 2>/dev/null)" != true ]; then
 find . -mindepth 1 -delete
 git init -q --object-format="$FORMAT" . && cat > .git/in.bundle &&
 git fetch -q .git/in.bundle "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" && rm .git/in.bundle &&
 git checkout -q -b "$WORK" "origin/$BRANCH" &&
 git config user.name "$NAME" && git config user.email "$EMAIL" &&
-echo attachments/ >> .git/info/exclude && git config frencrew.seeded true`;
+echo attachments/ >> .git/info/exclude && git config frencrew.seeded true || exit 1
+fi
+git rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}" || true`;
     const env = [
       `BRANCH=${repo.branch}`,
       `WORK=${repo.work}`,
@@ -304,7 +322,53 @@ echo attachments/ >> .git/info/exclude && git config frencrew.seeded true`;
       `EMAIL=${repo.email}`,
       `FORMAT=${repo.format}`,
     ];
-    await feed(name, workspace, script, env, bundle, 'copying the repo into the sandbox');
+    const commit = (
+      await feed(name, workspace, script, env, bundle, 'copying the repo into the sandbox')
+    ).trim();
+    return /^[0-9a-f]{40,64}$/.test(commit) ? commit : undefined;
+  }
+
+  // What a workspace's files differ by from the commit `base`, as `git diff` prints it: committed,
+  // uncommitted and new files alike, without `attachments`. Without `base`, the clone's own note of
+  // where `branch` started is used. At most `limit` bytes are returned, ending on a whole line.
+  // The workspace's repo is the agent's, so its config is never used: a git folder of our own borrows
+  // its objects and looks at its files, and no program a config or attribute names can run.
+  // Nothing is copied: files are listed in our index and read where they are, whatever their size.
+  async function diff(workspace: string, base: string | null, branch: string, limit: number) {
+    const script = `cd /workspace && [ -d .git ] || exit 3
+export HOME=/tmp GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+[ -n "$BASE" ] || BASE=$(git --git-dir=.git rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}") || exit 3
+format=sha1; grep -qi 'objectformat *= *sha256' .git/config && format=sha256
+git init -q --object-format=$format /tmp/own && echo /workspace/.git/objects > /tmp/own/.git/objects/info/alternates || exit 1
+export GIT_DIR=/tmp/own/.git GIT_WORK_TREE=/workspace
+git cat-file -e "$BASE^{commit}" 2>/dev/null || exit 4
+git read-tree "$BASE" && git add -N -- . ':(exclude)attachments' >/dev/null || exit 1
+{ git -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv -M "$BASE" -- . ':(exclude)attachments'; echo $? > /tmp/status; } | head -c ${limit + 1}
+# 141: the diff was longer than is read, and git was stopped there.
+case "$(cat /tmp/status)" in 0|141) exit 0 ;; *) exit 1 ;; esac`;
+    const container = await docker.createContainer({
+      Image: await ensureImage(),
+      Labels: labels,
+      User: 'agent',
+      Entrypoint: ['sh', '-c', script],
+      Env: [`BASE=${base ?? ''}`, `BRANCH=${branch}`],
+      HostConfig: {
+        ...LOCKED,
+        Binds: [`${workspace}:/workspace:ro`],
+        NetworkMode: 'none',
+        Tmpfs: { '/tmp': 'rw,size=256m' },
+      },
+    });
+    try {
+      await container.start();
+      const status = (await container.wait()).StatusCode as number;
+      const { output, error } = await written(container);
+      const truncated = output.length > limit;
+      const kept = truncated ? output.subarray(0, output.lastIndexOf(10, limit - 1) + 1) : output;
+      return { status, output: kept.toString(), truncated, error: error.slice(-300) };
+    } finally {
+      await container.remove({ force: true });
+    }
   }
 
   // Writes files into the workspace's `attachments` folder. `name` must already be a plain file name.
@@ -492,6 +556,7 @@ done`;
     start,
     ensureProxy,
     seed,
+    diff,
     attach,
     remove,
     removeVolume,

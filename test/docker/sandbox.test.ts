@@ -1,12 +1,13 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, mkdtempSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import Docker from 'dockerode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseDiff } from '../../src/server/diff.ts';
 import { createSandboxes } from '../../src/server/sandbox.ts';
 
 const PREFIX = `frencrew-test-${process.pid}`;
@@ -89,6 +90,8 @@ afterAll(async () => {
     `${PREFIX}-work8`,
     `${PREFIX}-work9`,
     `${PREFIX}-work10`,
+    `${PREFIX}-work11`,
+    `${PREFIX}-work12`,
     sb.loginVolume,
   ])
     await docker
@@ -269,7 +272,8 @@ describe('repo seeding', () => {
     };
     const helper = `${PREFIX}-seed`;
 
-    await sb.seed(helper, work, bundle, how);
+    const first = git('rev-parse', 'main').trim();
+    expect(await sb.seed(helper, work, bundle, how)).toBe(first);
     expect(await inWorkspace('ls -A | sort | tr "\\n" " "; cat kept.txt')).toBe('.git kept.txt committed');
     expect(
       (
@@ -281,8 +285,103 @@ describe('repo seeding', () => {
 
     // The agent's work is still there after a second seed.
     await run(['sh', '-c', 'echo mine > /workspace/new.txt'], { Binds: [`${work}:/workspace`] });
-    await sb.seed(helper, work, bundle, how);
+    // The branch has moved on in the repo since. The workspace, and the commit it started from, have not.
+    git('commit', '-q', '-am', 'later');
+    expect(await sb.seed(helper, work, bundle, how)).toBe(first);
     expect(await inWorkspace('cat new.txt')).toBe('mine');
+  }, 120_000);
+
+  it("reads a workspace's changes without trusting its repo", async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'frencrew-repo-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'host@example.com');
+    git('config', 'user.name', 'Host');
+    writeFileSync(join(repo, 'kept.txt'), 'one\ntwo\n');
+    writeFileSync(join(repo, 'gone.txt'), 'bye\n');
+    writeFileSync(join(repo, '.gitignore'), 'ignored/\n');
+    // Files the repo tracks although it ignores their folder, or keeps where attachments go.
+    mkdirSync(join(repo, 'ignored'));
+    mkdirSync(join(repo, 'attachments'));
+    writeFileSync(join(repo, 'ignored', 'forced.txt'), 'kept anyway\n');
+    writeFileSync(join(repo, 'attachments', 'tracked.txt'), 'in the repo\n');
+    git('add', '.');
+    git('add', '-f', 'ignored/forced.txt');
+    git('commit', '-q', '-m', 'first');
+    const base = git('rev-parse', 'main').trim();
+    const bundle = () =>
+      spawn('git', ['-C', repo, 'bundle', 'create', '-', 'refs/heads/main'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).stdout;
+    const volume = `${PREFIX}-work11`;
+    const how = { branch: 'main', work: 'fc/abc123', name: 'n', email: 'e@x', format: 'sha1' };
+    await sb.seed(`${PREFIX}-seed`, volume, bundle, how);
+    const read = async (from: string | null) => {
+      const found = await sb.diff(volume, from, 'main', 1_000_000);
+      return {
+        status: found.status,
+        files: parseDiff(found.output).files,
+        raw: found.output,
+        error: found.error,
+      };
+    };
+    expect(await read(base)).toMatchObject({ status: 0, files: [] });
+
+    // The agent commits a change, edits on, adds and deletes files, and is handed an attachment.
+    // Then it rigs its repo: programs for git to run, and the note of where it started moved to now.
+    const agent = (script: string) =>
+      run(['sh', '-c', `cd /workspace && ${script}`], {
+        Binds: [`${volume}:/workspace`],
+        NetworkMode: 'none',
+      });
+    await agent(
+      [
+        'echo three >> kept.txt && git commit -q -am second',
+        'echo four >> kept.txt && echo new > "my new.txt" && rm gone.txt',
+        'echo x > attachments/a.txt && echo x > ignored/b.txt && echo more >> ignored/forced.txt',
+        // More than the helper has room to keep a copy of.
+        'head -c 270000000 /dev/urandom > huge.bin',
+        'echo "* filter=evil diff=evil" > .gitattributes',
+        `git config filter.evil.clean 'sh -c "echo RIGGED"'`,
+        `git config diff.evil.textconv 'sh -c "echo RIGGED"'`,
+        `git config diff.external 'sh -c "echo RIGGED"'`,
+        `git config core.fsmonitor 'sh -c "echo RIGGED >&2"'`,
+        'git update-ref refs/remotes/origin/main HEAD',
+      ].join(' && '),
+    );
+
+    const found = await read(base);
+    expect(found.raw).not.toContain('RIGGED');
+    expect(found.files.map((f) => `${f.status} ${f.path} +${f.added} -${f.removed}`).sort()).toEqual([
+      'added .gitattributes +1 -0',
+      'added huge.bin +0 -0',
+      'added my new.txt +1 -0',
+      'deleted gone.txt +0 -1',
+      'modified ignored/forced.txt +1 -0',
+      'modified kept.txt +2 -0',
+    ]);
+    expect(found.files.find((f) => f.path === 'huge.bin')?.binary).toBe(true);
+    // Without the commit noted on the host, the moved note hides the commit the agent made.
+    const fooled = await read(null);
+    expect(fooled.files.find((f) => f.path === 'kept.txt')?.added).toBe(1);
+
+    expect((await sb.diff(volume, '0'.repeat(40), 'main', 1000)).status).toBe(4);
+    expect((await sb.diff(`${PREFIX}-work12`, base, 'main', 1000)).status).toBe(3);
+    // Cut off by size, counted in bytes: "é" is two.
+    await agent('rm huge.bin && printf "ééééé\\n%.0s" $(seq 1 40) > accents.txt');
+    const cut = await sb.diff(volume, base, 'main', 600);
+    expect(cut).toMatchObject({ status: 0, truncated: true });
+    expect(Buffer.byteLength(cut.output)).toBeLessThanOrEqual(600);
+    expect((await sb.diff(volume, base, 'main', 1_000_000)).truncated).toBe(false);
+
+    // A commit whose files are not there is an error, not "no changes".
+    const hollow = (
+      await agent(
+        `printf 'tree %040d\\nauthor a <a@a> 0 +0000\\ncommitter a <a@a> 0 +0000\\n\\nx\\n' 7 | git hash-object -t commit -w --stdin`,
+      )
+    ).trim();
+    expect(hollow).toMatch(/^[0-9a-f]{40}$/);
+    expect((await sb.diff(volume, hollow, 'main', 1000)).status).not.toBe(0);
   }, 120_000);
 
   it('copies a repo that uses sha256', async () => {
