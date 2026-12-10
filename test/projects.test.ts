@@ -207,4 +207,144 @@ describe('projects', () => {
     expect((await t.call('DELETE', `/${body.id}`)).status).toBe(204);
     expect(await (await t.call('GET', '')).json()).toEqual([]);
   });
+
+  // Work a sandbox hands over: one commit on top of `base`, as a bundle of a branch named `out`.
+  function handedOver(repo: string, base: string, change: (clone: string) => void = () => {}) {
+    const clone = temp('clone');
+    git(clone, 'init', '-q', '-b', 'work');
+    git(clone, 'config', 'user.name', 'Dev One');
+    git(clone, 'config', 'user.email', 'dev@example.com');
+    git(clone, 'fetch', '-q', repo, 'main');
+    git(clone, 'checkout', '-q', '-b', 'out', base);
+    writeFileSync(join(clone, 'made.txt'), 'by the agent\n');
+    git(clone, 'add', 'made.txt');
+    git(clone, 'commit', '-q', '-m', 'the work');
+    change(clone);
+    const bundle = join(temp('bundle'), 'bundle');
+    git(clone, 'bundle', 'create', '-q', bundle, 'refs/heads/out', `^${base}`);
+    return { bundle, commit: git(clone, 'rev-parse', 'out').trim(), clone };
+  }
+
+  it('adds a branch with the work, and changes nothing else in the repo', async () => {
+    const t = setup();
+    const repo = makeRepo();
+    const { id } = await t.projects.add(repo);
+    const base = git(repo, 'rev-parse', 'main').trim();
+    // Programs the repo could name, which must stay off.
+    mkdirSync(join(repo, '.git', 'hooks'), { recursive: true });
+    for (const hook of ['reference-transaction', 'post-update', 'pre-auto-gc']) {
+      writeFileSync(join(repo, '.git', 'hooks', hook), `#!/bin/sh\ntouch ${repo}/HOOK_RAN\n`, {
+        mode: 0o755,
+      });
+    }
+    const refs = () => git(repo, 'for-each-ref', '--format=%(refname) %(objectname)');
+    const before = {
+      refs: refs(),
+      head: git(repo, 'symbolic-ref', 'HEAD'),
+      status: git(repo, 'status', '--porcelain'),
+    };
+    const index = statSync(join(repo, '.git', 'index')).mtimeMs;
+    const { bundle, commit } = handedOver(repo, base);
+
+    expect(await t.projects.bring(id, ' feature/x ', bundle, base)).toEqual({ branch: 'feature/x', commit });
+    expect(statSync(join(repo, '.git', 'index')).mtimeMs).toBe(index);
+    expect(git(repo, 'rev-parse', 'feature/x').trim()).toBe(commit);
+    expect(git(repo, 'show', 'feature/x:made.txt')).toBe('by the agent\n');
+    expect(refs().replace(`refs/heads/feature/x ${commit}\n`, '')).toBe(before.refs);
+    expect(git(repo, 'symbolic-ref', 'HEAD')).toBe(before.head);
+    expect(git(repo, 'status', '--porcelain')).toBe(before.status);
+    expect(readFileSync(join(repo, 'kept.txt'), 'utf8')).toBe('edited, not committed\n');
+    expect(readdirSync(repo)).not.toContain('HOOK_RAN');
+    expect(readdirSync(join(repo, '.git'))).not.toContain('FETCH_HEAD');
+
+    // A name that is taken is never moved, also not forward.
+    const refused = async (name: unknown, status: number) =>
+      expect(await t.projects.bring(id, name, bundle, base).catch((e) => e.status)).toBe(status);
+    await refused('feature/x', 409);
+    await refused('main', 409);
+    expect(git(repo, 'rev-parse', 'main').trim()).toBe(base);
+    await refused('feature', 409);
+    for (const name of [
+      '',
+      '  ',
+      'a..b',
+      '-x',
+      'HEAD',
+      'with space',
+      'x.lock',
+      '@{-1}',
+      'a'.repeat(201),
+      7,
+    ]) {
+      await refused(name, 400);
+    }
+    // Checked out, with no commit yet: not among the branches, and still not free.
+    git(repo, 'worktree', 'add', '-q', '--detach', join(temp('tree'), 'w'), 'main');
+    const tree = git(repo, 'worktree', 'list', '--porcelain')
+      .split('\n')
+      .filter((l) => l.startsWith('worktree '))
+      .at(-1)
+      ?.slice(9) as string;
+    git(tree, 'checkout', '-q', '--orphan', 'unborn');
+    await refused('unborn', 409);
+    // A name that points at another branch, which creating it would make instead.
+    git(repo, 'symbolic-ref', 'refs/heads/alias', 'refs/heads/elsewhere');
+    await refused('alias', 409);
+    expect(git(repo, 'for-each-ref', 'refs/heads/elsewhere')).toBe('');
+  });
+
+  it('takes only one commit, on top of where the thread started, made of sound objects', async () => {
+    const t = setup();
+    const repo = makeRepo();
+    const { id } = await t.projects.add(repo);
+    const base = git(repo, 'rev-parse', 'main').trim();
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'later');
+    const later = git(repo, 'rev-parse', 'main').trim();
+    const failed = async (bundle: string, from: string | null) =>
+      expect(
+        await t.projects.bring(id, 'new', bundle, from).then(
+          () => 'created',
+          () => 'refused',
+        ),
+      ).toBe('refused');
+
+    // On top of another commit than the thread started from.
+    await failed(handedOver(repo, later).bundle, base);
+    // Two commits.
+    const two = handedOver(repo, base, (clone) =>
+      git(clone, 'commit', '-q', '--allow-empty', '-m', 'second'),
+    );
+    await failed(two.bundle, base);
+    // A folder named .git among the files, which a checkout must never write.
+    const sly = handedOver(repo, base, (clone) => {
+      const blob = git(clone, 'hash-object', '-w', join(clone, 'made.txt')).trim();
+      const inner = execFileSync('git', ['-C', clone, 'mktree'], {
+        input: `100644 blob ${blob}\tconfig\n`,
+        encoding: 'utf8',
+      }).trim();
+      const tree = execFileSync('git', ['-C', clone, 'mktree'], {
+        input: `040000 tree ${inner}\t.git\n`,
+        encoding: 'utf8',
+      }).trim();
+      const commit = git(clone, 'commit-tree', tree, '-p', base, '-m', 'sly').trim();
+      git(clone, 'update-ref', 'refs/heads/out', commit);
+    });
+    await failed(sly.bundle, base);
+    // Started from a commit the repo no longer has.
+    const away = handedOver(repo, base, (clone) => {
+      git(clone, 'checkout', '-q', '--orphan', 'elsewhere');
+      git(clone, 'commit', '-q', '--allow-empty', '-m', 'root');
+      const root = git(clone, 'rev-parse', 'HEAD').trim();
+      git(clone, 'commit', '-q', '--allow-empty', '-m', 'on it');
+      git(clone, 'update-ref', 'refs/heads/out', 'HEAD');
+      git(clone, 'bundle', 'create', '-q', join(clone, 'away.bundle'), 'refs/heads/out', `^${root}`);
+    });
+    expect(
+      await t.projects.bring(id, 'new', join(away.clone, 'away.bundle'), null).catch((e) => e.status),
+    ).toBe(409);
+    expect(git(repo, 'branch', '--list', 'new')).toBe('');
+
+    // With no commit on record, any single commit on one that is in the repo will do.
+    expect((await t.projects.bring(id, 'new', handedOver(repo, base).bundle, null)).branch).toBe('new');
+  });
 });

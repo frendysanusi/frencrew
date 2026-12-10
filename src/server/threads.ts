@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdirSync, rmSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -57,6 +58,9 @@ const isMode = (value: unknown): value is keyof typeof MODE =>
 // Thrown inside a turn that Stop ended before or while it ran.
 class Stopped extends Error {}
 
+// The most the work brought to a repo may weigh, packed.
+const MAX_BRING = 500 * 2 ** 20;
+
 export class ThreadError extends Error {
   status: 400 | 404 | 409 | 413;
   constructor(status: 400 | 404 | 409 | 413, message: string) {
@@ -92,7 +96,7 @@ type Deps = {
   prefix: string;
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
-  projects?: Pick<Projects, 'source'>;
+  projects?: Pick<Projects, 'source' | 'identity' | 'bring'>;
   // Where uploaded files wait. Without it, nothing can be attached.
   uploads?: string;
   idleMs?: number;
@@ -811,6 +815,54 @@ export function createThreads({
     return parseDiff(found.output, found.truncated);
   }
 
+  // Adds a branch to the project's repo holding everything the thread changed, as one commit.
+  // It waits its turn like a message, so the work cannot change while it is being copied.
+  async function bring(id: string, input: { branch?: unknown; message?: unknown }) {
+    const row = need(id);
+    const { projectId, branch } = row;
+    if (!projects || !projectId || !branch) throw new ThreadError(404, 'This conversation has no repo.');
+    if (terminals.has(id)) throw new ThreadError(409, 'Close the terminal first.');
+    if (busy(id)) throw new ThreadError(409, 'Wait until Claude has finished.');
+    const message = typeof input.message === 'string' ? input.message.replaceAll('\0', '').trim() : '';
+    if (!message || message.length > 5000) throw new ThreadError(400, 'Type a commit message.');
+    let done: { branch: string; commit: string } | undefined;
+    let failure: unknown;
+    await enqueue(id, async () => {
+      const folder = await mkdtemp(join(tmpdir(), 'frencrew-bring-'));
+      try {
+        if (deleted.has(id)) throw new ThreadError(404, 'This conversation was deleted.');
+        const bundle = join(folder, 'bundle');
+        const who = await projects.identity(projectId);
+        const packed = await sb.pack(
+          names(id).work,
+          row.baseCommit,
+          branch,
+          { ...who, message },
+          bundle,
+          MAX_BRING,
+        );
+        if (packed.status === 6) throw new ThreadError(409, 'There are no changes to bring.');
+        if (packed.status === 3)
+          throw new ThreadError(409, 'The repo has not been copied into the sandbox yet.');
+        if (packed.status === 4) {
+          throw new ThreadError(
+            409,
+            'The commit this conversation started from is no longer in its sandbox.',
+          );
+        }
+        if (packed.big) throw new ThreadError(413, 'The changes are too large to bring.');
+        if (packed.status !== 0) throw new Error(`packing the changes failed: ${packed.error}`);
+        done = await projects.bring(projectId, input.branch, bundle, row.baseCommit);
+      } catch (error) {
+        failure = error instanceof ProjectError ? new ThreadError(error.status, error.message) : error;
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    });
+    if (!done) throw failure ?? new Error('the branch was not created');
+    return done;
+  }
+
   // Hands the thread's session to the real terminal UI, in a fresh sandbox, until it is closed.
   async function openTerminal(id: string, size: { cols: number; rows: number }) {
     const row = need(id);
@@ -1040,6 +1092,7 @@ export function createThreads({
     respond,
     setApprovals,
     diff,
+    bring,
     openTerminal,
     closeTerminal,
     attachTerminal,
@@ -1079,6 +1132,9 @@ export function threadRoutes(t: Threads) {
       return c.body(null, 202);
     })
     .get('/:id/diff', async (c) => c.json(await t.diff(c.req.param('id'))))
+    .post('/:id/bring', async (c) =>
+      c.json(await t.bring(c.req.param('id'), await c.req.json().catch(() => ({}))), 201),
+    )
     .post('/:id/terminal', async (c) => {
       await t.openTerminal(c.req.param('id'), terminalSize(await c.req.json().catch(() => ({}))));
       return c.body(null, 204);

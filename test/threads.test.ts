@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -101,6 +101,8 @@ function fakeSandboxes(
     // How reading a thread's changes ends: 0 with a diff, or the helper's exit code.
     diffStatus?: number;
     diffMs?: number;
+    // How packing a thread's changes ends: 0 with a bundle, or the helper's exit code.
+    packStatus?: number;
     // The terminal's tmux session has ended by itself.
     terminalOver?: boolean;
     // How long the terminal takes to start, to show, and to say whether it still runs.
@@ -168,6 +170,16 @@ function fakeSandboxes(
       const output =
         'diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+hi\n';
       return { status: opts.diffStatus ?? 0, output, truncated: false, error: 'git said no' };
+    },
+    pack: async (
+      workspace: string,
+      base: string | null,
+      _branch: string,
+      commit: { name: string; email: string; message: string },
+      to: string,
+    ) => {
+      writeFileSync(to, `${workspace} ${base} ${commit.name} <${commit.email}> ${commit.message}`);
+      return { status: opts.packStatus ?? 0, big: false, error: 'git said no' };
     },
     startTerminal: async (name: string, cmd: string[], size: { cols: number; rows: number }) => {
       if (opts.terminalMs) await delay(opts.terminalMs);
@@ -296,6 +308,7 @@ function setup(
   times: { idleMs?: number; stopMs?: number; uploadMs?: number } = {},
 ) {
   const sent: ServerMessage[] = [];
+  const brought: object[] = [];
   const uploads = mkdtempSync(join(tmpdir(), 'frencrew-uploads-'));
   const threads = createThreads({
     uploads,
@@ -314,6 +327,12 @@ function setup(
           name: 'Dev One',
           email: 'dev@example.com',
         };
+      },
+      identity: async () => ({ name: 'Dev One', email: 'dev@example.com' }),
+      bring: async (_id: string, name: unknown, bundle: string, base: string | null) => {
+        if (name === 'main') throw new ProjectError(409, 'That branch already exists. Pick another name.');
+        brought.push({ name, base, packed: readFileSync(bundle, 'utf8') });
+        return { branch: String(name), commit: 'beef' };
       },
     },
     ...times,
@@ -370,6 +389,7 @@ function setup(
       i.kind === 'user' ? [`${i.text}${i.state ? ` (${i.state})` : ''}`] : [],
     );
   return {
+    brought,
     ...fake,
     db,
     sent,
@@ -910,6 +930,59 @@ describe('threads API', () => {
     expect(order.slice(-2)).toEqual(['diff read', `remove test-thread-${id}-work`]);
     await reading;
     expect((await t.call('GET', `/${id}/diff`)).status).toBe(404);
+  });
+
+  it("brings a project thread's work to the repo as a branch, only while it is idle", async () => {
+    const t = setup();
+    t.db.db.insert(projects).values({ id: 'p1', name: 'repo', path: '/repo' }).run();
+    const body = { text: 'hi', model: 'haiku', approvals: 'full', projectId: 'p1', branch: 'main' };
+    const { id } = (await (await t.call('POST', '', body)).json()) as { id: string };
+    await t.settled(id);
+    const bring = (branch: unknown, message: unknown = 'Add things') =>
+      t.call('POST', `/${id}/bring`, { branch, message });
+
+    const res = await bring('feature/x', '  Add things\n\nAnd more.  ');
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ branch: 'feature/x', commit: 'beef' });
+    // From the commit noted on the host, as the repo's own committer, with the message as typed.
+    expect(t.brought).toEqual([
+      {
+        name: 'feature/x',
+        base: 'c0ffee',
+        packed: `test-thread-${id}-work c0ffee Dev One <dev@example.com> Add things\n\nAnd more.`,
+      },
+    ]);
+
+    expect((await bring('main')).status).toBe(409);
+    expect((await bring('y', '  ')).status).toBe(400);
+    expect((await bring('y', 7)).status).toBe(400);
+    for (const [status, code] of [
+      [6, 409],
+      [3, 409],
+      [4, 409],
+      [1, 500],
+    ]) {
+      t.opts.packStatus = status;
+      expect((await bring('y')).status).toBe(code);
+    }
+    t.opts.packStatus = 0;
+    expect(t.brought).toHaveLength(1);
+
+    const assistant = await t.create();
+    expect((await t.call('POST', `/${assistant.id}/bring`, { branch: 'y', message: 'm' })).status).toBe(404);
+
+    // Not while the terminal is open, nor in the middle of a turn, when the work is half done.
+    await t.call('POST', `/${id}/terminal`, {});
+    expect(await (await bring('y')).json()).toEqual({ error: 'Close the terminal first.' });
+    const slow = setup(fakeSandboxes({ slowSeed: true }));
+    slow.db.db.insert(projects).values({ id: 'p1', name: 'repo', path: '/repo' }).run();
+    const working = (await (await slow.call('POST', '', body)).json()) as { id: string };
+    const refused = await slow.call('POST', `/${working.id}/bring`, { branch: 'y', message: 'm' });
+    expect([refused.status, await refused.json()]).toEqual([
+      409,
+      { error: 'Wait until Claude has finished.' },
+    ]);
+    await slow.call('POST', `/${working.id}/stop`);
   });
 
   it('stops a project thread while its repo is still being copied', async () => {

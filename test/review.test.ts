@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Comment, places, reviewMessage, sameLine, useReview } from '../src/web/review.ts';
+import { type Comment, places, reviewMessage, sameLine, shellWord, useReview } from '../src/web/review.ts';
 
 describe('diff comments', () => {
   it('knows where each line of a hunk is in its file', () => {
@@ -108,5 +108,11 @@ describe('diff comments', () => {
     await send('t', async () => {});
     expect(useReview.getState().failed.t).toBe('');
     expect(useReview.getState().comments.t).toEqual([]);
+  });
+
+  it('writes a branch name so that a shell takes it as it is', () => {
+    expect(shellWord('feature/math-2.x')).toBe('feature/math-2.x');
+    expect(shellWord('pay$HOME')).toBe("'pay$HOME'");
+    expect(shellWord("it's;rm")).toBe(`'it'\\''s;rm'`);
   });
 });

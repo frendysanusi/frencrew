@@ -1,8 +1,8 @@
-import { LoaderCircle, MessageSquarePlus, Pencil, RefreshCw, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { GitBranchPlus, LoaderCircle, MessageSquarePlus, Pencil, RefreshCw, X } from 'lucide-react';
+import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { Diff, DiffFile } from '../shared/types.ts';
 import { api } from './client.ts';
-import { type Comment, type Place, places, sameLine, useReview } from './review.ts';
+import { type Comment, type Place, places, sameLine, shellWord, useReview } from './review.ts';
 
 const LABEL = { added: 'new', deleted: 'deleted', renamed: 'renamed', modified: '' };
 const tint = (line: string) =>
@@ -234,12 +234,116 @@ function FileDiff({ file, threadId, comments }: { file: DiffFile; threadId: stri
   );
 }
 
+// Asks for a branch name and a commit message, and has the work added to the repo under them.
+// `ready`: what is shown below is the work as it is now.
+function Bring(props: { threadId: string; title: string; ready: boolean; onClose: () => void }) {
+  const [branch, setBranch] = useState('');
+  const [message, setMessage] = useState(props.title);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [made, setMade] = useState('');
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const done = await api<{ branch: string }>('POST', `/api/threads/${props.threadId}/bring`, {
+        branch,
+        message,
+      });
+      setMade(done.branch);
+      setError('');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setBusy(false);
+  };
+  const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
+  if (made) {
+    return (
+      <section
+        aria-label="Bring to my repo"
+        className="flex flex-col gap-2 rounded-md border border-border p-3 text-sm"
+      >
+        <p>
+          Branch <code className="rounded bg-muted px-1 font-mono text-xs">{made}</code> is in your repo, with
+          these changes as one commit. Nothing else there was touched.
+        </p>
+        <p className="text-muted-foreground">
+          To use it:{' '}
+          <code className="rounded bg-muted px-1 font-mono text-xs">git switch {shellWord(made)}</code>
+        </p>
+        <button
+          type="button"
+          onClick={props.onClose}
+          className="self-start rounded-md px-2 py-1 text-xs hover:bg-muted"
+        >
+          Done
+        </button>
+      </section>
+    );
+  }
+  return (
+    <form
+      onSubmit={create}
+      aria-label="Bring to my repo"
+      className="flex flex-col gap-2 rounded-md border border-border p-3 text-sm"
+    >
+      <p className="text-muted-foreground">
+        Adds a new branch to your repo holding the changes below as one commit. Your files, your checked-out
+        branch and your other branches are not touched.
+      </p>
+      <label className="flex flex-col gap-1">
+        <span className="text-xs font-medium">Branch name</span>
+        <input
+          // biome-ignore lint/a11y/noAutofocus: opened by the click that asked for this form
+          autoFocus
+          value={branch}
+          onChange={(event) => setBranch(event.target.value)}
+          placeholder="A name that is not in the repo yet"
+          spellCheck={false}
+          className={`${field} font-mono`}
+        />
+      </label>
+      <label className="flex flex-col gap-1">
+        <span className="text-xs font-medium">Commit message</span>
+        <textarea
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          rows={3}
+          className={`${field} resize-y`}
+        />
+      </label>
+      {error && <p className="text-red-600">{error}</p>}
+      <div className="flex items-center gap-2">
+        <button
+          type="submit"
+          disabled={busy || !props.ready || !branch.trim() || !message.trim()}
+          title={props.ready ? undefined : 'Wait until the changes below are up to date.'}
+          className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+        >
+          {busy && <LoaderCircle size={12} className="animate-spin" />}
+          Create branch
+        </button>
+        <button
+          type="button"
+          onClick={props.onClose}
+          disabled={busy}
+          className="rounded-md px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
 const NONE: Comment[] = [];
 
 // What a project thread changed since it started. Read again whenever a turn ends or the terminal closes.
 // Lines can be commented on, and the comments sent to the agent together.
 export function DiffPanel(props: {
   threadId: string;
+  title: string;
   working: boolean;
   terminal: boolean;
   onClose: () => void;
@@ -248,6 +352,9 @@ export function DiffPanel(props: {
   const [diff, setDiff] = useState<Diff | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [bringing, setBringing] = useState(false);
+  // Whether the diff was read since the work last could have changed.
+  const [fresh, setFresh] = useState(false);
   const comments = useReview((state) => state.comments[threadId]) ?? NONE;
   const sending = useReview((state) => state.sending[threadId]) ?? false;
   const unsent = useReview((state) => state.failed[threadId]) ?? '';
@@ -263,12 +370,14 @@ export function DiffPanel(props: {
     try {
       setDiff(await api<Diff>('GET', `/api/threads/${threadId}/diff`));
       setError('');
+      setFresh(true);
     } catch (e) {
       setError((e as Error).message);
     }
     setLoading(false);
   }, [threadId]);
   useEffect(() => {
+    setFresh(false);
     if (!working && !terminal) void load();
   }, [load, working, terminal]);
 
@@ -286,7 +395,7 @@ export function DiffPanel(props: {
       aria-label="Changes"
       className="flex w-full min-w-0 shrink-0 flex-col border-l border-border lg:w-1/2"
     >
-      <header className="flex items-center gap-2 border-b border-border px-4 py-3">
+      <header className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
         <h2 className="font-semibold">Changes</h2>
         {diff && (
           <span className="flex items-center gap-2 truncate text-xs text-muted-foreground">
@@ -306,6 +415,24 @@ export function DiffPanel(props: {
             {comments.length === 1 ? 'Send 1 comment' : `Send ${comments.length} comments`}
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => setBringing(true)}
+          disabled={bringing || working || terminal || files.length === 0}
+          title={
+            working
+              ? 'Wait until Claude has finished.'
+              : terminal
+                ? 'Close the terminal first.'
+                : files.length === 0
+                  ? 'There are no changes to bring.'
+                  : 'Add these changes to your repo as a new branch'
+          }
+          className="flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+        >
+          <GitBranchPlus size={12} aria-hidden />
+          Bring to my repo
+        </button>
         <button
           type="button"
           onClick={load}
@@ -334,6 +461,14 @@ export function DiffPanel(props: {
           <p className="text-sm text-muted-foreground">
             Nothing has changed since this conversation started.
           </p>
+        )}
+        {bringing && (
+          <Bring
+            threadId={threadId}
+            title={props.title}
+            ready={fresh && !working && !terminal && !loading}
+            onClose={() => setBringing(false)}
+          />
         )}
         {adrift.length > 0 && (
           <section aria-label="Comments on lines no longer shown" className="flex flex-col gap-2">

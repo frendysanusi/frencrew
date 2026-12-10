@@ -807,6 +807,7 @@ export function ThreadPage() {
         <DiffPanel
           key={threadId}
           threadId={threadId}
+          title={thread.title}
           working={working}
           terminal={!!thread.terminal}
           onClose={() => setChanges(false)}
