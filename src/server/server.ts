@@ -69,7 +69,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
       resolve(s as Server),
     );
   });
-  const { wss, broadcast: send } = attachWebSocket(server, token);
+  const { wss, broadcast: send } = attachWebSocket(server, token, threads);
   broadcast = send;
   const { address, port } = server.address() as AddressInfo;
 

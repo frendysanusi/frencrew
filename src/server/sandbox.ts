@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough, Readable, type Writable } from 'node:stream';
@@ -14,6 +14,9 @@ const OFFLINE_LABEL = 'frencrew.offline';
 const PROXY_PORT = 3128;
 // All an offline sandbox can reach: what Claude needs to talk to its model and renew its login.
 const OFFLINE_HOSTS = ['api.anthropic.com', 'mcp-proxy.anthropic.com', 'platform.claude.com'];
+// A thread's terminal is a tmux session, so it outlives the browsers that show it.
+const TMUX = ['tmux', '-u', '-f', '/dev/null'];
+const TERMINAL = 'main';
 const LOCKED = { ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges'] };
 
 // What a thread's sandbox may touch. Both are enforced from outside the sandbox.
@@ -382,6 +385,70 @@ done`;
     return { stdin: stream, output, exited };
   }
 
+  // Runs a command on a terminal of its own, as agent. What it prints comes back as it is, unsplit.
+  async function pty(name: string, cmd: string[], size: { cols: number; rows: number }) {
+    const exec = await docker.getContainer(name).exec({
+      Cmd: cmd,
+      User: 'agent',
+      Env: ['TERM=xterm-256color'],
+      AttachStdin: true,
+      AttachStdout: true,
+      AttachStderr: true,
+      Tty: true,
+    });
+    const stream = await exec.start({ hijack: true, stdin: true, Tty: true });
+    const resize = (cols: number, rows: number) => exec.resize({ w: cols, h: rows }).catch(() => {});
+    await resize(size.cols, size.rows);
+    return { stream, resize };
+  }
+
+  // Starts `cmd` on the container's terminal, in the workspace.
+  async function startTerminal(name: string, cmd: string[], size: { cols: number; rows: number }) {
+    const started = await exec(name, [
+      ...TMUX,
+      'start-server',
+      ';',
+      ...['set-option', '-g', 'status', 'off', ';'],
+      ...['set-option', '-sg', 'escape-time', '0', ';'],
+      ...['set-option', '-g', 'default-terminal', 'screen-256color', ';'],
+      ...['new-session', '-d', '-s', TERMINAL, '-x', `${size.cols}`, '-y', `${size.rows}`],
+      ...['-c', '/workspace', ...cmd],
+    ]);
+    if (started.code !== 0) throw new Error(`the terminal did not start: ${started.output.slice(-300)}`);
+  }
+
+  // One more view of the terminal. Closing the stream does not end a view inside the container,
+  // so `leave` detaches it there, by the terminal device it noted when it started.
+  async function viewTerminal(name: string, size: { cols: number; rows: number }) {
+    const note = `/tmp/view-${randomUUID()}`;
+    const tmux = TMUX.join(' ');
+    const view = await pty(
+      name,
+      ['sh', '-c', `tty > ${note} && exec ${tmux} attach-session -t ${TERMINAL}`],
+      size,
+    );
+    const leave = async () => {
+      view.stream.destroy();
+      await exec(name, ['sh', '-c', `${tmux} detach-client -t "$(cat ${note})"; rm -f ${note}`]).catch(
+        () => {},
+      );
+    };
+    return { ...view, leave };
+  }
+
+  // False once the program on the terminal has exited, or the container is gone.
+  const terminalRuns = (name: string) =>
+    exec(name, [...TMUX, 'has-session', '-t', TERMINAL]).then(
+      (asked) => asked.code === 0,
+      () => false,
+    );
+
+  const endTerminal = (name: string) =>
+    exec(name, [...TMUX, 'kill-session', '-t', TERMINAL]).then(
+      () => {},
+      () => {},
+    );
+
   async function exec(name: string, cmd: string[]) {
     const process = await spawn(name, cmd);
     let output = '';
@@ -431,6 +498,10 @@ done`;
     removeThreadContainers,
     spawn,
     exec,
+    startTerminal,
+    viewTerminal,
+    terminalRuns,
+    endTerminal,
     syncLogin,
   };
 }

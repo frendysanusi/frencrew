@@ -15,6 +15,7 @@ const thread = (id: string): Thread => ({
   branch: null,
   unread: false,
   waiting: false,
+  terminal: false,
   updatedAt: 1,
 });
 

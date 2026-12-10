@@ -1,6 +1,15 @@
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { Check, LoaderCircle, Paperclip, Square, Trash2, X } from 'lucide-react';
-import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { Streamdown } from 'streamdown';
 import type {
   Branches,
@@ -11,6 +20,9 @@ import type {
   TimelineItem,
 } from '../shared/types.ts';
 import { api, upload, useStore } from './client.ts';
+
+// Loaded when a terminal is first opened: it brings the terminal emulator with it.
+const TerminalView = lazy(() => import('./terminal.tsx'));
 
 const MAX_FILES = 10;
 const MAX_FILE = 25 * 2 ** 20;
@@ -587,6 +599,22 @@ export function ThreadPage() {
   const asking = thread?.status === 'needs_you';
   const working = thread?.status === 'working' || asking;
   const [stopError, setStopError] = useState('');
+  const terminal = thread?.terminal ?? false;
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState('');
+  // The view follows the thread: the terminal is open for every browser, or for none.
+  const show = async (view: 'chat' | 'terminal') => {
+    if ((view === 'terminal') === terminal || switching) return;
+    if (view === 'chat' && !confirm('Close the terminal? If Claude is working there, it is stopped.')) return;
+    setSwitching(true);
+    setSwitchError('');
+    try {
+      await api(view === 'terminal' ? 'POST' : 'DELETE', `/api/threads/${threadId}/terminal`, {});
+    } catch (error) {
+      setSwitchError((error as Error).message);
+    }
+    setSwitching(false);
+  };
 
   useEffect(() => {
     following.current = true;
@@ -609,7 +637,8 @@ export function ThreadPage() {
   useEffect(() => {
     const el = scroller.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [items, working]);
+    // Also when the chat is shown again after the terminal: hiding it lost its place.
+  }, [items, working, terminal]);
 
   if (items === null) {
     return <p className="p-8 text-sm text-muted-foreground">This conversation no longer exists.</p>;
@@ -647,74 +676,115 @@ export function ThreadPage() {
                 .filter(Boolean)
                 .join(' · ')}
           </span>
+          {switchError && <span className="shrink-0 text-xs text-red-600">{switchError}</span>}
+          <fieldset
+            aria-label="View"
+            disabled={!thread || switching}
+            className="ml-auto flex shrink-0 rounded-md border border-border p-0.5 text-xs"
+          >
+            {(['chat', 'terminal'] as const).map((view) => {
+              const on = (view === 'terminal') === terminal;
+              const blocked = view === 'terminal' && !terminal && working;
+              return (
+                <button
+                  key={view}
+                  type="button"
+                  aria-pressed={on}
+                  disabled={blocked}
+                  title={
+                    blocked
+                      ? 'Wait until Claude has finished.'
+                      : view === 'terminal'
+                        ? "Claude's own terminal UI, in this conversation's sandbox."
+                        : undefined
+                  }
+                  onClick={() => show(view)}
+                  className={`flex items-center gap-1 rounded px-2 py-1 capitalize disabled:cursor-not-allowed disabled:opacity-50 ${on ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  {view === 'terminal' && switching && !terminal && (
+                    <LoaderCircle size={12} className="animate-spin" aria-hidden />
+                  )}
+                  {view}
+                </button>
+              );
+            })}
+          </fieldset>
           <button
             type="button"
             onClick={remove}
             title="Delete conversation"
             aria-label="Delete conversation"
-            className="ml-auto shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <Trash2 size={16} />
           </button>
         </div>
       </header>
-      <div
-        ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        }}
-        className="flex-1 overflow-auto [scrollbar-gutter:stable_both-edges]"
-      >
-        <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6">
-          {ordered(items ?? []).map((item) => (
-            <Item key={item.id} item={item} threadId={threadId} />
-          ))}
-          {working && (
-            <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-              {!asking && <LoaderCircle size={14} className="animate-spin" aria-hidden />}
-              {asking
-                ? 'Claude is waiting for your answer.'
-                : thread?.waiting
-                  ? 'Waiting for a free sandbox. Three others are working.'
-                  : 'Claude is working…'}
-              <button
-                type="button"
-                onClick={() => {
-                  setStopError('');
-                  api('POST', `/api/threads/${threadId}/stop`).catch((error) =>
-                    setStopError(`Couldn't stop: ${(error as Error).message}`),
-                  );
-                }}
-                className="ml-2 flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-foreground hover:bg-muted"
-              >
-                <Square size={10} aria-hidden className="fill-current" />
-                Stop
-              </button>
-              {stopError && <span className="text-red-600">{stopError}</span>}
-            </p>
-          )}
-          {items?.filter(queued).map((item) => (
-            <Item key={item.id} item={item} threadId={threadId} />
-          ))}
-        </div>
-      </div>
-      <div className="mx-auto w-full max-w-3xl px-6 pt-2 pb-5">
-        <Composer
-          // A draft and its files belong to one conversation.
-          key={threadId}
-          placeholder={working ? 'Add to the queue' : 'Reply'}
-          sendLabel={working ? 'Queue' : 'Send'}
-          disabled={!items}
-          onSend={send}
+      {terminal && (
+        <Suspense fallback={<p className="p-8 text-sm text-muted-foreground">Opening the terminal…</p>}>
+          <TerminalView key={threadId} threadId={threadId} />
+        </Suspense>
+      )}
+      {/* Hidden, not removed, while the terminal shows: a draft and its files are still there afterwards. */}
+      <div className={terminal ? 'hidden' : 'contents'}>
+        <div
+          ref={scroller}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          }}
+          className="flex-1 overflow-auto [scrollbar-gutter:stable_both-edges]"
         >
-          {thread && (
-            <AccessPicker
-              value={thread.approvals}
-              onChange={(approvals) => api('PATCH', `/api/threads/${threadId}`, { approvals })}
-            />
-          )}
-        </Composer>
+          <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6">
+            {ordered(items ?? []).map((item) => (
+              <Item key={item.id} item={item} threadId={threadId} />
+            ))}
+            {working && (
+              <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                {!asking && <LoaderCircle size={14} className="animate-spin" aria-hidden />}
+                {asking
+                  ? 'Claude is waiting for your answer.'
+                  : thread?.waiting
+                    ? 'Waiting for a free sandbox. Three others are working.'
+                    : 'Claude is working…'}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStopError('');
+                    api('POST', `/api/threads/${threadId}/stop`).catch((error) =>
+                      setStopError(`Couldn't stop: ${(error as Error).message}`),
+                    );
+                  }}
+                  className="ml-2 flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-foreground hover:bg-muted"
+                >
+                  <Square size={10} aria-hidden className="fill-current" />
+                  Stop
+                </button>
+                {stopError && <span className="text-red-600">{stopError}</span>}
+              </p>
+            )}
+            {items?.filter(queued).map((item) => (
+              <Item key={item.id} item={item} threadId={threadId} />
+            ))}
+          </div>
+        </div>
+        <div className="mx-auto w-full max-w-3xl px-6 pt-2 pb-5">
+          <Composer
+            // A draft and its files belong to one conversation.
+            key={threadId}
+            placeholder={working ? 'Add to the queue' : 'Reply'}
+            sendLabel={working ? 'Queue' : 'Send'}
+            disabled={!items}
+            onSend={send}
+          >
+            {thread && (
+              <AccessPicker
+                value={thread.approvals}
+                onChange={(approvals) => api('PATCH', `/api/threads/${threadId}`, { approvals })}
+              />
+            )}
+          </Composer>
+        </div>
       </div>
     </div>
   );
