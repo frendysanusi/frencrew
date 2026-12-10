@@ -342,11 +342,13 @@ export GIT_DIR=/tmp/own/.git GIT_WORK_TREE=/workspace
 git cat-file -e "$BASE^{commit}" 2>/dev/null || exit 4`;
 
   // The messages of the commits made in a workspace since the commit `base`, oldest first: at most
-  // the 20 newest. None when there is no repo or no such commit.
+  // the 20 newest. Of a single commit the whole message, of several their first lines. None when
+  // there is no repo or no such commit.
   async function commits(workspace: string, base: string | null, branch: string) {
     const script = `${OWN_GIT}
 head=$(git --git-dir=/workspace/.git rev-parse -q --verify 'HEAD^{commit}') || exit 0
-git log -n 20 --reverse --format=%B%x00 "$BASE..$head" | head -c 20000`;
+format=%s; [ "$(git rev-list --count -n 2 "$BASE..$head")" != 1 ] || format=%B
+git log -n 20 --reverse --format=$format%x00 "$BASE..$head" | head -c 20000`;
     const container = await docker.createContainer({
       Image: await ensureImage(),
       Labels: labels,

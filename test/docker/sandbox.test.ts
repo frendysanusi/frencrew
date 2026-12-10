@@ -439,6 +439,16 @@ describe('repo seeding', () => {
     expect(await pack(base)).toMatchObject({ status: 0, big: false });
     expect(await sb.commits(volume, base, 'main')).toEqual(['second']);
     expect(await sb.commits(volume, '0'.repeat(40), 'main')).toEqual([]);
+    // Of several commits only the first lines are read, so long ones leave room for the rest.
+    await run(
+      [
+        'sh',
+        '-c',
+        `cd /workspace && for n in 1 2 3; do git -c core.fsmonitor=false commit -q --allow-empty -m "subject $n" -m "$(head -c 9000 /dev/zero | tr '\\0' x)"; done`,
+      ],
+      { Binds: [`${volume}:/workspace`], NetworkMode: 'none' },
+    );
+    expect(await sb.commits(volume, base, 'main')).toEqual(['second', 'subject 1', 'subject 2', 'subject 3']);
     expect(await sb.commits(`${PREFIX}-work14`, base, 'main')).toEqual([]);
 
     // The bundle holds one commit on the starting commit, and the repo can take it in.

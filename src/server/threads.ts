@@ -60,6 +60,7 @@ class Stopped extends Error {}
 
 // The most the work brought to a repo may weigh, packed.
 const MAX_BRING = 500 * 2 ** 20;
+const MAX_COMMIT_MESSAGE = 5000;
 
 export class ThreadError extends Error {
   status: 400 | 404 | 409 | 413;
@@ -834,7 +835,8 @@ export function createThreads({
       made.length === 1
         ? (made[0] as string)
         : [row.title, ...(made.length ? ['', ...subjects] : [])].join('\n');
-    return { branch, message };
+    // Never longer than `bring` accepts.
+    return { branch, message: message.slice(0, MAX_COMMIT_MESSAGE).trim() };
   }
 
   // Adds a branch to the project's repo holding everything the thread changed, as one commit.
@@ -846,7 +848,10 @@ export function createThreads({
     if (terminals.has(id)) throw new ThreadError(409, 'Close the terminal first.');
     if (busy(id)) throw new ThreadError(409, 'Wait until Claude has finished.');
     const message = typeof input.message === 'string' ? input.message.replaceAll('\0', '').trim() : '';
-    if (!message || message.length > 5000) throw new ThreadError(400, 'Type a commit message.');
+    if (!message) throw new ThreadError(400, 'Type a commit message.');
+    if (message.length > MAX_COMMIT_MESSAGE) {
+      throw new ThreadError(400, `Keep the commit message under ${MAX_COMMIT_MESSAGE} characters.`);
+    }
     let done: { branch: string; commit: string } | undefined;
     let failure: unknown;
     await enqueue(id, async () => {

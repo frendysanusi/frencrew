@@ -366,6 +366,9 @@ describe('projects', () => {
     git(repo, 'branch', 'feature/x');
     expect(await t.projects.suggest(id, 'feature')).toBe('feature-2');
     expect(await t.projects.suggest(id, '日本語')).toBe('frencrew');
+    // A name that points at a branch that is gone is not among the branches, and still not free.
+    git(repo, 'symbolic-ref', 'refs/heads/old-alias', 'refs/heads/gone');
+    expect(await t.projects.suggest(id, 'Old alias')).toBe('old-alias-2');
     // Every suggestion can be brought.
     const base = git(repo, 'rev-parse', 'main').trim();
     const name = await t.projects.suggest(id, 'Fix the bug');
