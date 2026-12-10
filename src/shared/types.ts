@@ -89,6 +89,21 @@ export type ThreadOptions = { models: Choice[]; efforts: Choice[] };
 
 export type ThreadDetail = { thread: Thread; items: TimelineItem[] };
 
+// One file of a thread's changes. `from` is its earlier path, when it was renamed.
+export type DiffFile = {
+  path: string;
+  from?: string;
+  status: 'added' | 'deleted' | 'modified' | 'renamed';
+  binary: boolean;
+  added: number;
+  removed: number;
+  // Lines keep their first character: a space, + or -.
+  hunks: { header: string; lines: string[] }[];
+};
+
+// What a project thread changed since it started. `truncated`: there was more than is shown.
+export type Diff = { files: DiffFile[]; truncated: boolean };
+
 export type Project = { id: string; name: string; path: string };
 
 // A project's local branches. `current` is the one checked out, if any.

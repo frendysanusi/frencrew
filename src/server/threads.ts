@@ -9,6 +9,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { Hono } from 'hono';
 import type {
   Choice,
+  Diff,
   RequestAnswer,
   ServerMessage,
   Thread,
@@ -25,6 +26,7 @@ import {
   type FormRequest,
   type PermissionRequest,
 } from './acp.ts';
+import { MAX_DIFF, parseDiff } from './diff.ts';
 import { ProjectError, type Projects } from './projects.ts';
 import type { Sandboxes } from './sandbox.ts';
 import * as schema from './schema.ts';
@@ -390,12 +392,16 @@ export function createThreads({
     // A project thread's first sandbox starts from a clone of its branch. Later ones keep the workspace.
     if (projects && row.projectId && row.branch && !row.sessionId) {
       const { bundle, ...repo } = await projects.source(row.projectId, row.branch);
-      await sb.seed(container, work, bundle, {
+      const commit = await sb.seed(container, work, bundle, {
         branch: row.branch,
         work: `fc/${row.id.slice(0, 8)}`,
         ...repo,
       });
       alive();
+      // What the thread's changes are measured from, noted once, here where the agent cannot reach it.
+      if (commit && !row.baseCommit) {
+        db.update(threads).set({ baseCommit: commit }).where(eq(threads.id, row.id)).run();
+      }
     }
     await sb.create(container, { home, workspace: work }, true, {
       readOnly: row.files === 'read_only',
@@ -785,6 +791,26 @@ export function createThreads({
     run(id, body, attachments(files));
   }
 
+  const reads = new Map<string, Set<Promise<unknown>>>();
+
+  // What a project thread changed since its clone was made.
+  async function diff(id: string): Promise<Diff> {
+    const row = need(id);
+    if (deleted.has(id)) throw new ThreadError(404, 'This conversation was deleted.');
+    if (!row.projectId || !row.branch) throw new ThreadError(404, 'This conversation has no repo.');
+    const reading = sb.diff(names(id).work, row.baseCommit, row.branch, MAX_DIFF);
+    // A read holds the workspace, so Delete waits for it.
+    const mine = reads.get(id) ?? new Set();
+    reads.set(id, mine.add(reading));
+    const found = await reading.finally(() => mine.delete(reading));
+    if (found.status === 3) throw new ThreadError(409, 'The repo has not been copied into the sandbox yet.');
+    if (found.status === 4) {
+      throw new ThreadError(409, 'The commit this conversation started from is no longer in its sandbox.');
+    }
+    if (found.status !== 0) throw new Error(`reading the changes failed: ${found.error}`);
+    return parseDiff(found.output, found.truncated);
+  }
+
   // Hands the thread's session to the real terminal UI, in a fresh sandbox, until it is closed.
   async function openTerminal(id: string, size: { cols: number; rows: number }) {
     const row = need(id);
@@ -889,6 +915,8 @@ export function createThreads({
       await sb.remove(container);
       await chains.get(id);
       await retire(id);
+      await Promise.allSettled(reads.get(id) ?? []);
+      reads.delete(id);
       await sb.removeVolume(home);
       await sb.removeVolume(work);
       db.delete(threads).where(eq(threads.id, id)).run();
@@ -1011,6 +1039,7 @@ export function createThreads({
     markRead,
     respond,
     setApprovals,
+    diff,
     openTerminal,
     closeTerminal,
     attachTerminal,
@@ -1049,6 +1078,7 @@ export function threadRoutes(t: Threads) {
       t.send(c.req.param('id'), text, attachments);
       return c.body(null, 202);
     })
+    .get('/:id/diff', async (c) => c.json(await t.diff(c.req.param('id'))))
     .post('/:id/terminal', async (c) => {
       await t.openTerminal(c.req.param('id'), terminalSize(await c.req.json().catch(() => ({}))));
       return c.body(null, 204);

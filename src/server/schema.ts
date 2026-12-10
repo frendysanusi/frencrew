@@ -55,6 +55,8 @@ export const threads = sqliteTable('threads', {
   sessionId: text('session_id'),
   // The project branch the thread's clone started from. Null outside Projects.
   branch: text('branch'),
+  // The commit that branch was at when the clone was made: what the thread's changes are measured from.
+  baseCommit: text('base_commit'),
   createdAt: createdAt(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
     .notNull()

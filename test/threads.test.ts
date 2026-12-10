@@ -98,6 +98,9 @@ function fakeSandboxes(
     stuck?: string;
     slowSeed?: boolean;
     slowAttach?: boolean;
+    // How reading a thread's changes ends: 0 with a diff, or the helper's exit code.
+    diffStatus?: number;
+    diffMs?: number;
     // The terminal's tmux session has ended by itself.
     terminalOver?: boolean;
     // How long the terminal takes to start, to show, and to say whether it still runs.
@@ -140,7 +143,7 @@ function fakeSandboxes(
     // The helper that copies the repo runs under the thread's own container name.
     seed: async (name: string, workspace: string, _bundle: unknown, repo: object) => {
       seeds.push({ workspace, ...repo });
-      if (!opts.slowSeed) return;
+      if (!opts.slowSeed) return 'c0ffee';
       containers.add(name);
       await new Promise<void>((exit) => exits.set(name, exit));
       throw new Error('the helper was removed');
@@ -157,6 +160,14 @@ function fakeSandboxes(
       containers.add(helper);
       await new Promise<void>((exit) => exits.set(helper, exit));
       throw new Error('the helper was removed');
+    },
+    diff: async (workspace: string, base: string | null, branch: string) => {
+      log.push(`diff ${workspace} ${base} ${branch}`);
+      if (opts.diffMs) await delay(opts.diffMs);
+      log.push('diff read');
+      const output =
+        'diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+hi\n';
+      return { status: opts.diffStatus ?? 0, output, truncated: false, error: 'git said no' };
     },
     startTerminal: async (name: string, cmd: string[], size: { cols: number; rows: number }) => {
       if (opts.terminalMs) await delay(opts.terminalMs);
@@ -297,7 +308,12 @@ function setup(
     projects: {
       source: async (_id: string, branch: string) => {
         if (branch !== 'main') throw new ProjectError(400, 'That branch is not in the repo.');
-        return { bundle: () => Readable.from([]), format: 'sha1', name: 'Dev One', email: 'dev@example.com' };
+        return {
+          bundle: () => Readable.from([]),
+          format: 'sha1',
+          name: 'Dev One',
+          email: 'dev@example.com',
+        };
       },
     },
     ...times,
@@ -847,6 +863,53 @@ describe('threads API', () => {
     expect(await t.users(id)).toEqual(['HANG', 'never sent (dropped)']);
     expect(t.attached).toEqual([]);
     await t.until(() => t.waiting() === 0);
+  });
+
+  it("shows a project thread's changes since the commit its clone started from", async () => {
+    const t = setup();
+    t.db.db.insert(projects).values({ id: 'p1', name: 'repo', path: '/repo' }).run();
+    const body = { text: 'hi', model: 'haiku', approvals: 'full', projectId: 'p1', branch: 'main' };
+    const { id } = (await (await t.call('POST', '', body)).json()) as { id: string };
+    await t.settled(id);
+
+    const res = await t.call('GET', `/${id}/diff`);
+    expect(await res.json()).toEqual({
+      files: [
+        {
+          path: 'a.txt',
+          status: 'added',
+          binary: false,
+          added: 1,
+          removed: 0,
+          hunks: [{ header: '@@ -0,0 +1 @@', lines: ['+hi'] }],
+        },
+      ],
+      truncated: false,
+    });
+    // Measured from the commit noted on the host, not from anything in the sandbox.
+    expect(t.log.at(-2)).toBe(`diff test-thread-${id}-work c0ffee main`);
+
+    for (const [status, code] of [
+      [3, 409],
+      [4, 409],
+      [1, 500],
+    ]) {
+      t.opts.diffStatus = status;
+      expect((await t.call('GET', `/${id}/diff`)).status).toBe(code);
+    }
+    const assistant = await t.create();
+    expect((await t.call('GET', `/${assistant.id}/diff`)).status).toBe(404);
+
+    // Deleting waits for a read in progress, which holds the workspace.
+    t.opts.diffStatus = 0;
+    t.opts.diffMs = 40;
+    const reading = t.call('GET', `/${id}/diff`);
+    await t.until(() => t.log.at(-1)?.startsWith('diff ') === true);
+    expect((await t.call('DELETE', `/${id}`)).status).toBe(204);
+    const order = t.log.filter((l) => l === 'diff read' || l === `remove test-thread-${id}-work`);
+    expect(order.slice(-2)).toEqual(['diff read', `remove test-thread-${id}-work`]);
+    await reading;
+    expect((await t.call('GET', `/${id}/diff`)).status).toBe(404);
   });
 
   it('stops a project thread while its repo is still being copied', async () => {
