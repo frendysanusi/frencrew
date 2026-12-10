@@ -103,6 +103,8 @@ function fakeSandboxes(
     diffMs?: number;
     // How packing a thread's changes ends: 0 with a bundle, or the helper's exit code.
     packStatus?: number;
+    // The messages of the commits the agent made.
+    commits?: string[];
     // The terminal's tmux session has ended by itself.
     terminalOver?: boolean;
     // How long the terminal takes to start, to show, and to say whether it still runs.
@@ -171,6 +173,7 @@ function fakeSandboxes(
         'diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+hi\n';
       return { status: opts.diffStatus ?? 0, output, truncated: false, error: 'git said no' };
     },
+    commits: async () => opts.commits ?? [],
     pack: async (
       workspace: string,
       base: string | null,
@@ -329,6 +332,7 @@ function setup(
         };
       },
       identity: async () => ({ name: 'Dev One', email: 'dev@example.com' }),
+      suggest: async (_id: string, title: string) => `free-${title.length}`,
       bring: async (_id: string, name: unknown, bundle: string, base: string | null) => {
         if (name === 'main') throw new ProjectError(409, 'That branch already exists. Pick another name.');
         brought.push({ name, base, packed: readFileSync(bundle, 'utf8') });
@@ -952,6 +956,17 @@ describe('threads API', () => {
         packed: `test-thread-${id}-work c0ffee Dev One <dev@example.com> Add things\n\nAnd more.`,
       },
     ]);
+
+    // What the form starts from: a free name, and what the agent wrote on its commits.
+    const draft = async () =>
+      (await (await t.call('GET', `/${id}/bring`)).json()) as { branch: string; message: string };
+    const { title } = ((await (await t.call('GET', `/${id}`)).json()) as { thread: { title: string } })
+      .thread;
+    expect(await draft()).toEqual({ branch: `free-${title.length}`, message: title });
+    t.opts.commits = ['Add subtract\n\nCo-Authored-By: Claude'];
+    expect((await draft()).message).toBe('Add subtract\n\nCo-Authored-By: Claude');
+    t.opts.commits = ['Add subtract\n\nMore.', 'Fix typo'];
+    expect((await draft()).message).toBe(`${title}\n\n- Add subtract\n- Fix typo`);
 
     expect((await bring('main')).status).toBe(409);
     expect((await bring('y', '  ')).status).toBe(400);

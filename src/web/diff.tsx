@@ -237,8 +237,19 @@ function FileDiff({ file, threadId, comments }: { file: DiffFile; threadId: stri
 // Asks for a branch name and a commit message, and has the work added to the repo under them.
 // `ready`: what is shown below is the work as it is now.
 function Bring(props: { threadId: string; title: string; ready: boolean; onClose: () => void }) {
+  // Both start from a suggestion: a name the repo does not have, and what the agent wrote on its commits.
   const [branch, setBranch] = useState('');
-  const [message, setMessage] = useState(props.title);
+  const [message, setMessage] = useState('');
+  const [suggested, setSuggested] = useState(false);
+  useEffect(() => {
+    api<{ branch: string; message: string }>('GET', `/api/threads/${props.threadId}/bring`)
+      .catch(() => ({ branch: '', message: props.title }))
+      .then((draft) => {
+        setBranch(draft.branch);
+        setMessage(draft.message);
+        setSuggested(true);
+      });
+  }, [props.threadId, props.title]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [made, setMade] = useState('');
@@ -282,6 +293,8 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
       </section>
     );
   }
+  if (!suggested)
+    return <p className="text-sm text-muted-foreground">Preparing a branch name and a message…</p>;
   return (
     <form
       onSubmit={create}
@@ -290,7 +303,8 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
     >
       <p className="text-muted-foreground">
         Adds a new branch to your repo holding the changes below as one commit. Your files, your checked-out
-        branch and your other branches are not touched.
+        branch and your other branches are not touched. The name and the message are suggestions: change them
+        as you like.
       </p>
       <label className="flex flex-col gap-1">
         <span className="text-xs font-medium">Branch name</span>
@@ -299,6 +313,7 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
           autoFocus
           value={branch}
           onChange={(event) => setBranch(event.target.value)}
+          onFocus={(event) => event.target.select()}
           placeholder="A name that is not in the repo yet"
           spellCheck={false}
           className={`${field} font-mono`}

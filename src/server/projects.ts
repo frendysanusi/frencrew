@@ -54,6 +54,16 @@ async function bundleHeader(file: string) {
   }
 }
 
+// A branch name made from a title: lowercase words joined by dashes.
+export const branchName = (title: string) =>
+  title
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .slice(0, 50)
+    .replace(/^-+|-+$/g, '');
+
 export type Projects = ReturnType<typeof createProjects>;
 
 export function createProjects(db: BetterSQLite3Database<typeof schema>) {
@@ -216,6 +226,32 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
     return { branch: name, commit };
   }
 
+  // A branch name for work titled `title` that the repo does not have yet.
+  async function suggest(id: string, title: string) {
+    const path = await repo(id);
+    const taken = new Set(
+      [
+        await git(path, 'for-each-ref', '--format=%(refname)', 'refs/heads'),
+        (await git(path, 'worktree', 'list', '--porcelain')).replaceAll('branch ', ''),
+      ]
+        .join('\n')
+        .toLowerCase()
+        .split('\n'),
+    );
+    const name = branchName(title) || 'frencrew';
+    // Also free of names it would sit inside or hold, as `a` and `a/b` cannot both be branches.
+    const free = (candidate: string) =>
+      ![...taken].some(
+        (ref) =>
+          `${ref}/`.startsWith(`refs/heads/${candidate}/`) ||
+          `refs/heads/${candidate}/`.startsWith(`${ref}/`),
+      );
+    for (let n = 1; ; n++) {
+      const candidate = n === 1 ? name : `${name}-${n}`;
+      if (free(candidate)) return candidate;
+    }
+  }
+
   // Who commits in the repo.
   async function identity(id: string) {
     const path = await repo(id);
@@ -225,7 +261,17 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
     return { name: name || 'frencrew', email: email || 'frencrew@localhost' };
   }
 
-  return { list, add, remove, branches, source, bring, identity, need: (id: string) => toProject(need(id)) };
+  return {
+    list,
+    add,
+    remove,
+    branches,
+    source,
+    bring,
+    suggest,
+    identity,
+    need: (id: string) => toProject(need(id)),
+  };
 }
 
 export function projectRoutes(p: Projects) {

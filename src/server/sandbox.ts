@@ -341,6 +341,40 @@ git init -q --object-format=$format /tmp/own && echo /workspace/.git/objects > /
 export GIT_DIR=/tmp/own/.git GIT_WORK_TREE=/workspace
 git cat-file -e "$BASE^{commit}" 2>/dev/null || exit 4`;
 
+  // The messages of the commits made in a workspace since the commit `base`, oldest first: at most
+  // the 20 newest. None when there is no repo or no such commit.
+  async function commits(workspace: string, base: string | null, branch: string) {
+    const script = `${OWN_GIT}
+head=$(git --git-dir=/workspace/.git rev-parse -q --verify 'HEAD^{commit}') || exit 0
+git log -n 20 --reverse --format=%B%x00 "$BASE..$head" | head -c 20000`;
+    const container = await docker.createContainer({
+      Image: await ensureImage(),
+      Labels: labels,
+      User: 'agent',
+      Entrypoint: ['sh', '-c', script],
+      Env: [`BASE=${base ?? ''}`, `BRANCH=${branch}`],
+      HostConfig: {
+        ...LOCKED,
+        Binds: [`${workspace}:/workspace:ro`],
+        NetworkMode: 'none',
+        Tmpfs: { '/tmp': 'rw,size=64m' },
+      },
+    });
+    try {
+      await container.start();
+      const status = (await container.wait()).StatusCode as number;
+      if (status !== 0) return [];
+      const { output } = await written(container);
+      return output
+        .toString()
+        .split('\0')
+        .map((message) => message.trim())
+        .filter(Boolean);
+    } finally {
+      await container.remove({ force: true });
+    }
+  }
+
   // Writes everything a workspace changed since the commit `base` as one commit on top of it, in a
   // git bundle at the path `to`: the same changes `diff` shows. The bundle's one branch is `out`.
   // `status` 6: nothing changed. `big`: the bundle would have been larger than `limit` bytes.
@@ -639,6 +673,7 @@ done`;
     ensureProxy,
     seed,
     diff,
+    commits,
     pack,
     attach,
     remove,

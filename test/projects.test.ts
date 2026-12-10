@@ -15,7 +15,7 @@ import { buffer } from 'node:stream/consumers';
 import { describe, expect, it } from 'vitest';
 import { COOKIE } from '../src/server/auth.ts';
 import { openDb } from '../src/server/db.ts';
-import { createProjects } from '../src/server/projects.ts';
+import { branchName, createProjects } from '../src/server/projects.ts';
 import * as schema from '../src/server/schema.ts';
 import { createApp } from '../src/server/server.ts';
 import type { Branches, Project } from '../src/shared/types.ts';
@@ -346,5 +346,29 @@ describe('projects', () => {
 
     // With no commit on record, any single commit on one that is in the repo will do.
     expect((await t.projects.bring(id, 'new', handedOver(repo, base).bundle, null)).branch).toBe('new');
+  });
+
+  it('suggests a branch name from a title that the repo does not have yet', async () => {
+    expect(branchName('  Add subtract() & multiply to Math.js!  ')).toBe('add-subtract-multiply-to-math-js');
+    expect(branchName('Café déjà vu')).toBe('cafe-deja-vu');
+    expect(branchName('x'.repeat(80))).toHaveLength(50);
+    expect(branchName('日本語')).toBe('');
+
+    const t = setup();
+    const repo = makeRepo();
+    const { id } = await t.projects.add(repo);
+    expect(await t.projects.suggest(id, 'Fix the bug')).toBe('fix-the-bug');
+    git(repo, 'branch', 'fix-the-bug');
+    git(repo, 'branch', 'Fix-The-Bug-2');
+    expect(await t.projects.suggest(id, 'Fix the bug')).toBe('fix-the-bug-3');
+    // `dev` is a branch, and a name inside `feature/x` or holding it cannot be one too.
+    expect(await t.projects.suggest(id, 'Dev')).toBe('dev-2');
+    git(repo, 'branch', 'feature/x');
+    expect(await t.projects.suggest(id, 'feature')).toBe('feature-2');
+    expect(await t.projects.suggest(id, '日本語')).toBe('frencrew');
+    // Every suggestion can be brought.
+    const base = git(repo, 'rev-parse', 'main').trim();
+    const name = await t.projects.suggest(id, 'Fix the bug');
+    expect((await t.projects.bring(id, name, handedOver(repo, base).bundle, base)).branch).toBe(name);
   });
 });

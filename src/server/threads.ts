@@ -96,7 +96,7 @@ type Deps = {
   prefix: string;
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
-  projects?: Pick<Projects, 'source' | 'identity' | 'bring'>;
+  projects?: Pick<Projects, 'source' | 'identity' | 'bring' | 'suggest'>;
   // Where uploaded files wait. Without it, nothing can be attached.
   uploads?: string;
   idleMs?: number;
@@ -815,6 +815,28 @@ export function createThreads({
     return parseDiff(found.output, found.truncated);
   }
 
+  // A branch name and a commit message to start from when bringing the thread's work to the repo:
+  // what the agent wrote on its own commits, under the thread's title when there are several.
+  async function bringDraft(id: string) {
+    const row = need(id);
+    if (!projects || !row.projectId || !row.branch)
+      throw new ThreadError(404, 'This conversation has no repo.');
+    if (deleted.has(id)) throw new ThreadError(404, 'This conversation was deleted.');
+    const reading = sb.commits(names(id).work, row.baseCommit, row.branch);
+    const mine = reads.get(id) ?? new Set();
+    reads.set(id, mine.add(reading));
+    const [made, branch] = await Promise.all([
+      reading.finally(() => mine.delete(reading)),
+      projects.suggest(row.projectId, row.title),
+    ]);
+    const subjects = made.map((message) => `- ${message.split('\n')[0]}`);
+    const message =
+      made.length === 1
+        ? (made[0] as string)
+        : [row.title, ...(made.length ? ['', ...subjects] : [])].join('\n');
+    return { branch, message };
+  }
+
   // Adds a branch to the project's repo holding everything the thread changed, as one commit.
   // It waits its turn like a message, so the work cannot change while it is being copied.
   async function bring(id: string, input: { branch?: unknown; message?: unknown }) {
@@ -1092,6 +1114,7 @@ export function createThreads({
     respond,
     setApprovals,
     diff,
+    bringDraft,
     bring,
     openTerminal,
     closeTerminal,
@@ -1132,6 +1155,7 @@ export function threadRoutes(t: Threads) {
       return c.body(null, 202);
     })
     .get('/:id/diff', async (c) => c.json(await t.diff(c.req.param('id'))))
+    .get('/:id/bring', async (c) => c.json(await t.bringDraft(c.req.param('id'))))
     .post('/:id/bring', async (c) =>
       c.json(await t.bring(c.req.param('id'), await c.req.json().catch(() => ({}))), 201),
     )

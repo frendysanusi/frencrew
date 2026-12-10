@@ -437,6 +437,9 @@ describe('repo seeding', () => {
       { Binds: [`${volume}:/workspace`], NetworkMode: 'none' },
     );
     expect(await pack(base)).toMatchObject({ status: 0, big: false });
+    expect(await sb.commits(volume, base, 'main')).toEqual(['second']);
+    expect(await sb.commits(volume, '0'.repeat(40), 'main')).toEqual([]);
+    expect(await sb.commits(`${PREFIX}-work14`, base, 'main')).toEqual([]);
 
     // The bundle holds one commit on the starting commit, and the repo can take it in.
     const heads = git('bundle', 'list-heads', out).trim().split('\n');
