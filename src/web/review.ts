@@ -47,6 +47,10 @@ export function reviewMessage(comments: Comment[]) {
   return `I have ${comments.length === 1 ? 'a comment' : 'comments'} on your changes:\n\n${parts.join('\n\n')}`;
 }
 
+// A name written so that a shell passes it on as it is, for a command that is shown to be copied.
+export const shellWord = (name: string) =>
+  /^[\w./-]+$/.test(name) ? name : `'${name.replaceAll("'", "'\\''")}'`;
+
 // Unsent comments, per thread. They live as long as the page does, as does whether they are being
 // sent and why that last failed, so closing the panel loses none of it.
 export const useReview = create<{

@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { createReadStream, realpathSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
 import type { Readable } from 'node:stream';
 import { promisify } from 'node:util';
@@ -21,8 +22,9 @@ export class ProjectError extends Error {
   }
 }
 
-// frencrew only reads a repo. Hooks and the programs a repo's config can name stay off,
-// no lock or index refresh is written, and git fetches nothing that is missing.
+// frencrew only reads a repo, except to add a branch you asked for (`bring`). Hooks and the programs
+// a repo's config can name stay off, no lock or index refresh is written, and git fetches nothing
+// that is missing.
 const GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 const ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
 const short = (ref: string) => ref.replace(/^refs\/heads\//, '');
@@ -32,6 +34,35 @@ async function git(path: string, ...rest: string[]) {
   const { stdout } = await run('git', args(path, rest), { env: ENV, maxBuffer: 16 * 2 ** 20 });
   return stdout.trim();
 }
+
+// A git bundle file: the commits it holds (`<hash> <ref>`), the ones it builds on, and where the
+// pack that follows its header starts.
+async function bundleHeader(file: string) {
+  const handle = await open(file, 'r');
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(65536), 0, 65536, 0);
+    const end = buffer.subarray(0, bytesRead).indexOf('\n\n');
+    const lines = buffer.subarray(0, Math.max(end, 0)).toString().split('\n');
+    if (end < 0 || !/^# v[23] git bundle$/.test(lines.shift() ?? '')) throw new Error('not a git bundle');
+    return {
+      heads: lines.filter((line) => /^[0-9a-f]/.test(line)),
+      needs: lines.filter((line) => line[0] === '-').map((line) => line.slice(1).split(' ')[0] as string),
+      pack: end + 2,
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+// A branch name made from a title: lowercase words joined by dashes.
+export const branchName = (title: string) =>
+  title
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .slice(0, 50)
+    .replace(/^-+|-+$/g, '');
 
 export type Projects = ReturnType<typeof createProjects>;
 
@@ -114,13 +145,12 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
     if (!(await branches(id)).branches.includes(branch)) {
       throw new ProjectError(400, 'That branch is not in the repo.');
     }
-    const [shallow, partial, format, name, email] = await Promise.all([
+    const [shallow, partial, format] = await Promise.all([
       git(path, 'rev-parse', '--is-shallow-repository'),
       git(path, 'config', '--get-regexp', '^(extensions\\.partialclone|remote\\..*\\.promisor)$').catch(
         () => '',
       ),
       git(path, 'rev-parse', '--show-object-format'),
-      ...['user.name', 'user.email'].map((key) => git(path, 'config', key).catch(() => '')),
     ]);
     // Their history is not all on this computer, and frencrew never fetches into your repo.
     if (shallow === 'true') {
@@ -132,10 +162,116 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
         env: ENV,
         stdio: ['ignore', 'pipe', 'ignore'],
       }).stdout;
-    return { bundle, format, name: name || 'frencrew', email: email || 'frencrew@localhost' };
+    return { bundle, format, ...(await identity(id)) };
   }
 
-  return { list, add, remove, branches, source, need: (id: string) => toProject(need(id)) };
+  // Adds the branch `given` to the repo, at the one commit in the bundle file: work from a sandbox,
+  // which is checked like anything fetched from a stranger. That commit must sit right on top of
+  // `base`, when that is known. Nothing else in the repo changes: not the files, the checked-out
+  // branch or any other branch, and never a branch that is already there.
+  async function bring(id: string, given: unknown, bundle: string, base: string | null) {
+    const path = await repo(id);
+    const name = typeof given === 'string' ? given.trim() : '';
+    if (!name) throw new ProjectError(400, 'Type a name for the branch.');
+    const ref = `refs/heads/${name}`;
+    const valid = await git(path, 'check-ref-format', ref).then(
+      () => true,
+      () => false,
+    );
+    if (!valid || name.length > 200 || name.startsWith('-') || name === 'HEAD') {
+      throw new ProjectError(400, 'That is not a valid branch name.');
+    }
+    const [taken, trees, alias] = await Promise.all([
+      git(path, 'for-each-ref', '--format=%(refname)', 'refs/heads'),
+      git(path, 'worktree', 'list', '--porcelain'),
+      git(path, 'symbolic-ref', '-q', ref).catch(() => ''),
+    ]);
+    // A branch that is checked out but has no commit yet is not among the refs, and creating it
+    // would change what that folder has checked out. Nor is a name that points at another branch.
+    if (alias || taken.split('\n').includes(ref) || trees.split('\n').includes(`branch ${ref}`)) {
+      throw new ProjectError(409, 'That branch already exists. Pick another name.');
+    }
+    const { heads, needs, pack } = await bundleHeader(bundle);
+    const [, commit] = /^([0-9a-f]{40,64}) refs\/heads\/out$/.exec(heads[0] ?? '') ?? [];
+    if (heads.length !== 1 || !commit) throw new Error('the sandbox did not hand over one commit');
+    for (const needed of needs) {
+      await git(path, 'cat-file', '-e', `${needed}^{commit}`).catch(() => {
+        throw new ProjectError(409, 'The commit this conversation started from is no longer in your repo.');
+      });
+    }
+    // The objects only, each one checked: a fetch would not check them, and may move a branch.
+    await new Promise<void>((done, fail) => {
+      const said: Buffer[] = [];
+      const checker = spawn('git', args(path, ['index-pack', '--stdin', '--fix-thin', '--strict']), {
+        env: ENV,
+        stdio: ['pipe', 'ignore', 'pipe'],
+      });
+      checker.stderr.on('data', (chunk) => said.push(chunk));
+      checker.stdin.on('error', () => {});
+      checker.on('error', fail);
+      checker.on('close', (code) =>
+        code === 0
+          ? done()
+          : fail(new Error(`the work was not accepted: ${Buffer.concat(said).toString().slice(-300)}`)),
+      );
+      createReadStream(bundle, { start: pack }).on('error', fail).pipe(checker.stdin);
+    });
+    const [, parent, more] = (await git(path, 'rev-list', '--parents', '-n', '1', commit)).split(' ');
+    if (!parent || more || (base && parent !== base))
+      throw new Error('the commit is not on top of where the thread started');
+    // The empty value: only if no such branch was made in the meantime.
+    await git(path, 'update-ref', '--no-deref', ref, commit, '').catch(() => {
+      throw new ProjectError(409, 'That branch could not be created. Pick another name.');
+    });
+    return { branch: name, commit };
+  }
+
+  // A branch name for work titled `title` that the repo does not have yet.
+  async function suggest(id: string, title: string) {
+    const path = await repo(id);
+    const taken = new Set(
+      [
+        await git(path, 'for-each-ref', '--format=%(refname)', 'refs/heads'),
+        (await git(path, 'worktree', 'list', '--porcelain')).replaceAll('branch ', ''),
+      ]
+        .join('\n')
+        .toLowerCase()
+        .split('\n'),
+    );
+    const name = branchName(title) || 'frencrew';
+    // Also free of names it would sit inside or hold, as `a` and `a/b` cannot both be branches.
+    const free = (candidate: string) =>
+      ![...taken].some(
+        (ref) =>
+          `${ref}/`.startsWith(`refs/heads/${candidate}/`) ||
+          `refs/heads/${candidate}/`.startsWith(`${ref}/`),
+      );
+    for (let n = 1; ; n++) {
+      const candidate = n === 1 ? name : `${name}-${n}`;
+      if (free(candidate)) return candidate;
+    }
+  }
+
+  // Who commits in the repo.
+  async function identity(id: string) {
+    const path = await repo(id);
+    const [name, email] = await Promise.all(
+      ['user.name', 'user.email'].map((key) => git(path, 'config', key).catch(() => '')),
+    );
+    return { name: name || 'frencrew', email: email || 'frencrew@localhost' };
+  }
+
+  return {
+    list,
+    add,
+    remove,
+    branches,
+    source,
+    bring,
+    suggest,
+    identity,
+    need: (id: string) => toProject(need(id)),
+  };
 }
 
 export function projectRoutes(p: Projects) {

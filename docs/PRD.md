@@ -59,7 +59,7 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 **Diff and Bring back**
 12. The diff shows changes since the thread started. Line comments are sent back to the agent.
 13. **Bring to my repo** is manual, and nothing is created by default.
-    - You type the branch name yourself. The field starts empty.
+    - frencrew suggests a branch name and a commit message, and you can change both. Nothing is created until you confirm.
     - An existing branch is never overwritten.
     - Your checked-out branch and files are never touched.
 

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createWriteStream, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PassThrough, Readable, type Writable } from 'node:stream';
+import { PassThrough, Readable, Transform, type Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import Docker from 'dockerode';
 
@@ -328,20 +329,135 @@ git rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}" || true`;
     return /^[0-9a-f]{40,64}$/.test(commit) ? commit : undefined;
   }
 
-  // What a workspace's files differ by from the commit `base`, as `git diff` prints it: committed,
-  // uncommitted and new files alike, without `attachments`. Without `base`, the clone's own note of
-  // where `branch` started is used. At most `limit` bytes are returned, ending on a whole line.
-  // The workspace's repo is the agent's, so its config is never used: a git folder of our own borrows
-  // its objects and looks at its files, and no program a config or attribute names can run.
-  // Nothing is copied: files are listed in our index and read where they are, whatever their size.
-  async function diff(workspace: string, base: string | null, branch: string, limit: number) {
-    const script = `cd /workspace && [ -d .git ] || exit 3
+  // The start of a script that looks at a workspace's repo without trusting it. The repo is the
+  // agent's, so its config is never used: a git folder of our own borrows its objects and looks at
+  // its files, and no program a config or attribute names can run. It ends 3 when there is no repo
+  // yet and 4 when the commit to measure from is not in it.
+  const OWN_GIT = `cd /workspace && [ -d .git ] || exit 3
 export HOME=/tmp GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 [ -n "$BASE" ] || BASE=$(git --git-dir=.git rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}") || exit 3
 format=sha1; grep -qi 'objectformat *= *sha256' .git/config && format=sha256
 git init -q --object-format=$format /tmp/own && echo /workspace/.git/objects > /tmp/own/.git/objects/info/alternates || exit 1
 export GIT_DIR=/tmp/own/.git GIT_WORK_TREE=/workspace
-git cat-file -e "$BASE^{commit}" 2>/dev/null || exit 4
+git cat-file -e "$BASE^{commit}" 2>/dev/null || exit 4`;
+
+  // The messages of the commits made in a workspace since the commit `base`, oldest first: at most
+  // the 20 newest. None when there is no repo or no such commit.
+  async function commits(workspace: string, base: string | null, branch: string) {
+    const script = `${OWN_GIT}
+head=$(git --git-dir=/workspace/.git rev-parse -q --verify 'HEAD^{commit}') || exit 0
+git log -n 20 --reverse --format=%B%x00 "$BASE..$head" | head -c 20000`;
+    const container = await docker.createContainer({
+      Image: await ensureImage(),
+      Labels: labels,
+      User: 'agent',
+      Entrypoint: ['sh', '-c', script],
+      Env: [`BASE=${base ?? ''}`, `BRANCH=${branch}`],
+      HostConfig: {
+        ...LOCKED,
+        Binds: [`${workspace}:/workspace:ro`],
+        NetworkMode: 'none',
+        Tmpfs: { '/tmp': 'rw,size=64m' },
+      },
+    });
+    try {
+      await container.start();
+      const status = (await container.wait()).StatusCode as number;
+      if (status !== 0) return [];
+      const { output } = await written(container);
+      return output
+        .toString()
+        .split('\0')
+        .map((message) => message.trim())
+        .filter(Boolean);
+    } finally {
+      await container.remove({ force: true });
+    }
+  }
+
+  // Writes everything a workspace changed since the commit `base` as one commit on top of it, in a
+  // git bundle at the path `to`: the same changes `diff` shows. The bundle's one branch is `out`.
+  // `status` 6: nothing changed. `big`: the bundle would have been larger than `limit` bytes.
+  async function pack(
+    workspace: string,
+    base: string | null,
+    branch: string,
+    commit: { name: string; email: string; message: string },
+    to: string,
+    limit: number,
+  ) {
+    const script = `${OWN_GIT}
+git read-tree "$BASE" && git add -A -- . ':(exclude)attachments' >/dev/null || exit 1
+tree=$(git write-tree) || exit 1
+[ "$tree" != "$(git rev-parse "$BASE^{tree}")" ] || exit 6
+made=$(printf '%s\\n' "$MESSAGE" | git commit-tree "$tree" -p "$BASE") || exit 1
+git update-ref refs/heads/out "$made" && git bundle create -q - refs/heads/out "^$BASE"`;
+    const container = await docker.createContainer({
+      Image: await ensureImage(),
+      Labels: labels,
+      User: 'agent',
+      Entrypoint: ['sh', '-c', script],
+      Env: [
+        `BASE=${base ?? ''}`,
+        `BRANCH=${branch}`,
+        `MESSAGE=${commit.message}`,
+        ...['AUTHOR', 'COMMITTER'].flatMap((who) => [
+          `GIT_${who}_NAME=${commit.name}`,
+          `GIT_${who}_EMAIL=${commit.email}`,
+        ]),
+      ],
+      AttachStdout: true,
+      AttachStderr: true,
+      HostConfig: {
+        ...LOCKED,
+        Binds: [`${workspace}:/workspace:ro`],
+        NetworkMode: 'none',
+        // Room for a copy of every file that changed.
+        Tmpfs: { '/tmp': 'rw,size=1g' },
+      },
+    });
+    try {
+      const stream = await container.attach({ stream: true, stdout: true, stderr: true });
+      let size = 0;
+      let big = false;
+      const errors: Buffer[] = [];
+      const output = new PassThrough();
+      const error = new PassThrough().on('data', (chunk) => errors.push(chunk));
+      docker.modem.demuxStream(stream, output, error);
+      stream.on('end', () => output.end()).on('close', () => output.end());
+      const limited = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          size += chunk.length;
+          if (size <= limit) return done(null, chunk);
+          if (!big) container.kill().catch(() => {});
+          big = true;
+          done();
+        },
+      });
+      // A file that cannot be written ends the helper, which would otherwise wait to be read.
+      const saved = pipeline(output, limited, createWriteStream(to, { mode: 0o600 })).then(
+        () => undefined,
+        (failure: Error) => {
+          container.kill().catch(() => {});
+          return failure;
+        },
+      );
+      await container.start();
+      const status = (await container.wait()).StatusCode as number;
+      const unsaved = await saved;
+      if (unsaved) throw new Error(`writing the packed changes failed: ${unsaved.message}`);
+      return { status, big, error: Buffer.concat(errors).toString().slice(-300) };
+    } finally {
+      await container.remove({ force: true });
+    }
+  }
+
+  // What a workspace's files differ by from the commit `base`, as `git diff` prints it: committed,
+  // uncommitted and new files alike, without `attachments`. Without `base`, the clone's own note of
+  // where `branch` started is used. At most `limit` bytes are returned, ending on a whole line.
+  // Nothing is copied: files are listed in our index and read where they are, whatever their size.
+  async function diff(workspace: string, base: string | null, branch: string, limit: number) {
+    const script = `${OWN_GIT}
 git read-tree "$BASE" && git add -N -- . ':(exclude)attachments' >/dev/null || exit 1
 { git -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv -M "$BASE" -- . ':(exclude)attachments'; echo $? > /tmp/status; } | head -c ${limit + 1}
 # 141: the diff was longer than is read, and git was stopped there.
@@ -557,6 +673,8 @@ done`;
     ensureProxy,
     seed,
     diff,
+    commits,
+    pack,
     attach,
     remove,
     removeVolume,

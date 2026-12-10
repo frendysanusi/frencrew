@@ -92,6 +92,8 @@ afterAll(async () => {
     `${PREFIX}-work10`,
     `${PREFIX}-work11`,
     `${PREFIX}-work12`,
+    `${PREFIX}-work13`,
+    `${PREFIX}-work14`,
     sb.loginVolume,
   ])
     await docker
@@ -382,6 +384,88 @@ describe('repo seeding', () => {
     ).trim();
     expect(hollow).toMatch(/^[0-9a-f]{40}$/);
     expect((await sb.diff(volume, hollow, 'main', 1000)).status).not.toBe(0);
+  }, 120_000);
+
+  it("packs a workspace's changes as one commit, without trusting its repo", async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'frencrew-repo-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'host@example.com');
+    git('config', 'user.name', 'Host');
+    writeFileSync(join(repo, 'kept.txt'), 'one\n');
+    writeFileSync(join(repo, 'gone.txt'), 'bye\n');
+    writeFileSync(join(repo, '.gitignore'), 'ignored/\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'first');
+    const base = git('rev-parse', 'main').trim();
+    const bundle = () =>
+      spawn('git', ['-C', repo, 'bundle', 'create', '-', 'refs/heads/main'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).stdout;
+    const volume = `${PREFIX}-work13`;
+    await sb.seed(`${PREFIX}-seed`, volume, bundle, {
+      branch: 'main',
+      work: 'fc/abc123',
+      name: 'n',
+      email: 'e@x',
+      format: 'sha1',
+    });
+    const out = join(mkdtempSync(join(tmpdir(), 'frencrew-pack-')), 'bundle');
+    const who = {
+      name: 'Dev One',
+      email: 'dev@example.com',
+      message: 'Add things\n\nWith "quotes" and $HOME.',
+    };
+    const pack = (from: string | null, limit = 10_000_000) => sb.pack(volume, from, 'main', who, out, limit);
+    expect((await pack(base)).status).toBe(6);
+
+    // The agent commits, edits on, adds and deletes, is handed an attachment, and rigs its repo.
+    await run(
+      [
+        'sh',
+        '-c',
+        [
+          'cd /workspace && echo two >> kept.txt && git commit -q -am second',
+          'echo three >> kept.txt && echo new > "my new.txt" && rm gone.txt && ln -s kept.txt link',
+          'mkdir attachments ignored && echo x > attachments/a.txt && echo x > ignored/b.txt',
+          'echo "* filter=evil" > .gitattributes',
+          `git config filter.evil.clean 'sh -c "echo RIGGED"'`,
+          `git config core.fsmonitor 'sh -c "echo RIGGED >&2"'`,
+          `git config user.name Mallory`,
+        ].join(' && '),
+      ],
+      { Binds: [`${volume}:/workspace`], NetworkMode: 'none' },
+    );
+    expect(await pack(base)).toMatchObject({ status: 0, big: false });
+    expect(await sb.commits(volume, base, 'main')).toEqual(['second']);
+    expect(await sb.commits(volume, '0'.repeat(40), 'main')).toEqual([]);
+    expect(await sb.commits(`${PREFIX}-work14`, base, 'main')).toEqual([]);
+
+    // The bundle holds one commit on the starting commit, and the repo can take it in.
+    const heads = git('bundle', 'list-heads', out).trim().split('\n');
+    expect(heads).toHaveLength(1);
+    const made = heads[0]?.split(' ')[0] as string;
+    git('fetch', '-q', '--no-write-fetch-head', out, 'refs/heads/out');
+    expect(git('rev-list', '--parents', '-n', '1', made).trim()).toBe(`${made} ${base}`);
+    expect(git('log', '-1', '--format=%an <%ae>|%cn <%ce>|%B', made).trim()).toBe(
+      'Dev One <dev@example.com>|Dev One <dev@example.com>|Add things\n\nWith "quotes" and $HOME.',
+    );
+    expect(git('diff', '--name-status', base, made).trim().split('\n').sort()).toEqual([
+      'A\t.gitattributes',
+      'A\tlink',
+      'A\tmy new.txt',
+      'D\tgone.txt',
+      'M\tkept.txt',
+    ]);
+    expect(git('show', `${made}:kept.txt`)).toBe('one\ntwo\nthree\n');
+    expect(git('show', `${made}:my new.txt`)).toBe('new\n');
+    expect(git('ls-tree', made, 'link')).toMatch(/^120000 /);
+
+    expect(await pack(base, 100)).toMatchObject({ big: true });
+    // A file that cannot be written fails the call, and nothing else.
+    await expect(sb.pack(volume, base, 'main', who, '/nowhere/at/all/bundle', 10_000_000)).rejects.toThrow();
+    expect((await pack('0'.repeat(40))).status).toBe(4);
+    expect((await sb.pack(`${PREFIX}-work14`, base, 'main', who, out, 1000)).status).toBe(3);
   }, 120_000);
 
   it('copies a repo that uses sha256', async () => {
