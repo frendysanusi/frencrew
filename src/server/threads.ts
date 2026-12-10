@@ -100,6 +100,8 @@ type Deps = {
   projects?: Pick<Projects, 'source' | 'identity' | 'bring' | 'suggest'>;
   // Where uploaded files wait. Without it, nothing can be attached.
   uploads?: string;
+  // The user's own skills a conversation gets: those for everywhere and those for its project.
+  skills?: (projectId: string | null) => { name: string; path: string }[];
   idleMs?: number;
   stopMs?: number;
   uploadMs?: number;
@@ -132,6 +134,7 @@ export function createThreads({
   claudeSignedIn,
   projects,
   uploads,
+  skills,
   idleMs = IDLE_MS,
   stopMs = STOP_MS,
   uploadMs = UPLOAD_MS,
@@ -408,10 +411,13 @@ export function createThreads({
         db.update(threads).set({ baseCommit: commit }).where(eq(threads.id, row.id)).run();
       }
     }
-    await sb.create(container, { home, workspace: work }, true, {
-      readOnly: row.files === 'read_only',
-      offline: row.network === 'offline',
-    });
+    await sb.create(
+      container,
+      { home, workspace: work },
+      true,
+      { readOnly: row.files === 'read_only', offline: row.network === 'offline' },
+      skills?.(row.projectId) ?? [],
+    );
     alive();
     await sb.start(container);
     const proxy = row.network === 'offline' ? await sb.ensureProxy() : undefined;

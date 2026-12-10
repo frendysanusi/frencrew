@@ -119,6 +119,8 @@ function fakeSandboxes(
   const replies: unknown[] = [];
   const log: string[] = [];
   const access: object[] = [];
+  // The user's skills each sandbox was created with.
+  const given: object[][] = [];
   const seeds: object[] = [];
   // What each view of a terminal was sent, and the sizes it was given.
   const views: {
@@ -136,9 +138,16 @@ function fakeSandboxes(
       volumes.add(home);
       return false;
     },
-    create: async (name: string, v: { home: string; workspace?: string }, _thread: boolean, a: object) => {
+    create: async (
+      name: string,
+      v: { home: string; workspace?: string },
+      _thread: boolean,
+      a: object,
+      skills: object[] = [],
+    ) => {
       if (containers.has(name)) throw new Error('name in use');
       access.push(a);
+      given.push(skills);
       containers.add(name);
       if (v.workspace) volumes.add(v.workspace);
     },
@@ -301,7 +310,7 @@ function fakeSandboxes(
       return { stdin, output, exited };
     },
   } as unknown as Sandboxes;
-  return { sb, opts, containers, volumes, calls, replies, log, access, seeds, attached, views };
+  return { sb, opts, containers, volumes, calls, replies, log, access, given, seeds, attached, views };
 }
 
 function setup(
@@ -320,6 +329,7 @@ function setup(
     prefix: 'test',
     broadcast: (message) => sent.push(structuredClone(message)),
     claudeSignedIn: async () => signedIn,
+    skills: (projectId) => [{ name: projectId ? 'company' : 'personal', path: `/skills/${projectId}` }],
     // One repo with one branch, `main`.
     projects: {
       source: async (_id: string, branch: string) => {
@@ -934,6 +944,18 @@ describe('threads API', () => {
     expect(order.slice(-2)).toEqual(['diff read', `remove test-thread-${id}-work`]);
     await reading;
     expect((await t.call('GET', `/${id}/diff`)).status).toBe(404);
+  });
+
+  it("starts a sandbox with the user's skills for its project, or for no project", async () => {
+    const t = setup();
+    t.db.db.insert(projects).values({ id: 'p1', name: 'repo', path: '/repo' }).run();
+    const body = { text: 'hi', model: 'haiku', approvals: 'full', projectId: 'p1', branch: 'main' };
+    const { id } = (await (await t.call('POST', '', body)).json()) as { id: string };
+    await t.settled(id);
+    expect(t.given.at(-1)).toEqual([{ name: 'company', path: '/skills/p1' }]);
+    const assistant = await t.create();
+    await t.settled(assistant.id);
+    expect(t.given.at(-1)).toEqual([{ name: 'personal', path: '/skills/null' }]);
   });
 
   it("brings a project thread's work to the repo as a branch, only while it is idle", async () => {

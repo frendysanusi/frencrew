@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -83,6 +83,7 @@ afterAll(async () => {
     `${PREFIX}-home3`,
     `${PREFIX}-home4`,
     `${PREFIX}-home5`,
+    `${PREFIX}-home6`,
     `${PREFIX}-work4`,
     `${PREFIX}-work5`,
     `${PREFIX}-work6`,
@@ -105,6 +106,49 @@ afterAll(async () => {
       .getNetwork(network)
       .remove()
       .catch(() => {});
+});
+
+describe("the user's own skills", () => {
+  it('gives a sandbox only the skills chosen for it, read-only, and drops the ones taken away', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'frencrew-skills-'));
+    for (const name of ['personal', 'company']) {
+      mkdirSync(join(folder, name));
+      writeFileSync(join(folder, name, 'SKILL.md'), `---\nname: ${name}\ndescription: x\n---\n`);
+    }
+    writeFileSync(join(folder, 'secret.txt'), 'not a skill');
+    const name = `${PREFIX}-skills`;
+    const home = `${PREFIX}-home6`;
+    const skill = (which: string) => ({ name: which, path: join(folder, which) });
+    const start = async (skills: { name: string; path: string }[]) => {
+      await sb.remove(name);
+      await sb.create(name, { home }, false, {}, skills);
+      await sb.start(name);
+    };
+    const look = async (cmd: string) => (await sb.exec(name, ['sh', '-c', cmd])).output.trim();
+
+    await start([skill('personal'), skill('company')]);
+    for (const cli of ['.claude', '.codex']) {
+      expect(await look(`ls ~/${cli}/skills`)).toBe('company\npersonal');
+    }
+    expect(await look('cat ~/.claude/skills/company/SKILL.md')).toContain('name: company');
+    expect(await look('touch /skills-user/company/x 2>&1')).toContain('Read-only file system');
+    // Only the skills, not the folder they are in.
+    expect(await look('ls /skills-user')).toBe('company\npersonal');
+    expect(await look('find / -name secret.txt 2>/dev/null')).toBe('');
+
+    // The same conversation later, when one skill no longer applies to it. A link of the agent's
+    // own, to somewhere that is not there right now, is left alone.
+    await look('ln -s /workspace/not-yet ~/.claude/skills/own');
+    await start([skill('personal')]);
+    expect(await look('ls ~/.claude/skills; ls ~/.codex/skills')).toBe('own\npersonal\npersonal');
+
+    // A skill whose folder is gone makes no folder on this computer, and stops the start.
+    await sb.remove(name);
+    const gone = join(folder, 'gone');
+    await expect(sb.create(name, { home }, false, {}, [{ name: 'gone', path: gone }])).rejects.toThrow();
+    expect(existsSync(gone)).toBe(false);
+    await sb.remove(name);
+  }, 120_000);
 });
 
 describe('sandbox lockdown', () => {

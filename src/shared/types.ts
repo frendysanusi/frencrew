@@ -104,6 +104,30 @@ export type DiffFile = {
 // What a project thread changed since it started. `truncated`: there was more than is shown.
 export type Diff = { files: DiffFile[]; truncated: boolean };
 
+// Where a skill applies: in every conversation, only in chosen projects, or nowhere.
+export type SkillScope = 'all' | 'projects' | 'off';
+
+// One of the user's own skills. `hiddenBy`: another skill of the same name is used instead,
+// frencrew's own or one from the folder named.
+export type Skill = {
+  name: string;
+  description: string;
+  scope: SkillScope;
+  projectIds: string[];
+  hiddenBy?: string;
+  // Why no conversation gets it, whatever is chosen for it.
+  error?: string;
+};
+
+// A folder of skills on this computer. `error`: why it cannot be read.
+export type SkillFolder = {
+  id: string;
+  path: string;
+  scope: 'all' | 'off';
+  skills: Skill[];
+  error?: string;
+};
+
 export type Project = { id: string; name: string; path: string };
 
 // A project's local branches. `current` is the one checked out, if any.

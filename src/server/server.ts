@@ -11,8 +11,9 @@ import { ensureHome, guard, loadToken, login } from './auth.ts';
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
 import { createProjects, type Projects, projectRoutes } from './projects.ts';
-import { createSandboxes } from './sandbox.ts';
+import { createSandboxes, SKILLS_DIR } from './sandbox.ts';
 import { createSignIn, type SignIn, signInRoutes } from './signin.ts';
+import { createSkills, type Skills, skillRoutes } from './skills.ts';
 import { createThreads, type Threads, threadRoutes } from './threads.ts';
 import { attachWebSocket } from './ws.ts';
 
@@ -24,6 +25,7 @@ export function createApp(
   signIn?: SignIn,
   threads?: Threads,
   projects?: Projects,
+  skills?: Skills,
 ) {
   const app = new Hono();
   app.get('/api/login', login(token));
@@ -32,6 +34,7 @@ export function createApp(
   if (signIn) app.route('/api/signin', signInRoutes(signIn));
   if (threads) app.route('/api/threads', threadRoutes(threads));
   if (projects) app.route('/api/projects', projectRoutes(projects));
+  if (skills) app.route('/api/skills', skillRoutes(skills));
   app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
   if (webDir) {
     app.use('/*', serveStatic({ root: webDir }));
@@ -48,9 +51,11 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
   // The WebSocket server exists only once the HTTP server listens.
   let broadcast: (message: ServerMessage) => void = () => {};
   const projects = createProjects(db);
+  const skills = createSkills(db, SKILLS_DIR);
   const threads = createThreads({
     db,
     projects,
+    skills: skills.mounts,
     uploads: join(home, 'uploads'),
     sb: sandboxes,
     prefix: config.prefix,
@@ -62,7 +67,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
     },
   });
   threads.start();
-  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null, signIn, threads, projects);
+  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null, signIn, threads, projects, skills);
 
   const server = await new Promise<Server>((resolve) => {
     const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>

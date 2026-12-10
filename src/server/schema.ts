@@ -78,3 +78,41 @@ export const events = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.threadId, t.seq] })],
 );
+
+// A folder of the user's own skills. `scope` is what a skill found in it starts with.
+export const skillFolders = sqliteTable('skill_folders', {
+  id: text('id').primaryKey(),
+  path: text('path').notNull().unique(),
+  scope: text('scope', { enum: ['all', 'off'] })
+    .notNull()
+    .default('all'),
+  createdAt: createdAt(),
+});
+
+// Where a skill applies, once that was chosen for it: everywhere, in the projects of
+// `skill_projects`, or nowhere. A skill with no row follows its folder.
+export const skills = sqliteTable(
+  'skills',
+  {
+    folderId: text('folder_id')
+      .notNull()
+      .references(() => skillFolders.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    scope: text('scope', { enum: ['all', 'projects', 'off'] }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.folderId, t.name] })],
+);
+
+export const skillProjects = sqliteTable(
+  'skill_projects',
+  {
+    folderId: text('folder_id')
+      .notNull()
+      .references(() => skillFolders.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.folderId, t.name, t.projectId] })],
+);
