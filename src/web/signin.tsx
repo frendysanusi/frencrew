@@ -32,7 +32,18 @@ const Waiting = ({ children }: { children: string }) => (
 export function useSignInStatus() {
   const [status, setStatus] = useState<SignInStatus | null>(null);
   useEffect(() => {
-    const load = () => api<SignInStatus>('GET', '/api/signin').then(setStatus, () => {});
+    // Asking starts a build of the sandbox image when there is none, so a failed build is not
+    // asked about again on every return to the window.
+    let failed = false;
+    const load = () =>
+      failed ||
+      api<SignInStatus>('GET', '/api/signin').then(
+        (found) => {
+          failed = found.image === 'failed';
+          setStatus(found);
+        },
+        () => {},
+      );
     void load();
     window.addEventListener('focus', load);
     return () => window.removeEventListener('focus', load);

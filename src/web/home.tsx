@@ -23,7 +23,10 @@ export function HomePage() {
   }, []);
 
   const waiting = threads.filter((t) => t.status === 'needs_you');
-  const recent = threads.filter((t) => t.status !== 'needs_you').slice(0, 4);
+  // The narrow sidebar has no list, so every conversation can be reached from here.
+  const [all, setAll] = useState(false);
+  const others = threads.filter((t) => t.status !== 'needs_you');
+  const recent = all ? others : others.slice(0, 4);
   const where = (thread: Thread) => projects.find((p) => p.id === thread.projectId)?.name ?? 'Assistant';
   const signedIn = !!status && (status.claude || status.codex);
   // Shown until the first conversation exists.
@@ -84,7 +87,18 @@ export function HomePage() {
       )}
       {recent.length > 0 && (
         <section>
-          <h2 className="mb-2 text-sm font-medium">Recent</h2>
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-sm font-medium">{all ? 'All conversations' : 'Recent'}</h2>
+            {others.length > 4 && (
+              <button
+                type="button"
+                className="cursor-pointer text-xs text-primary underline-offset-4 hover:underline"
+                onClick={() => setAll(!all)}
+              >
+                {all ? 'Show fewer' : `Show all ${others.length}`}
+              </button>
+            )}
+          </div>
           <ul className="grid gap-2 sm:grid-cols-2">
             {recent.map((thread) => (
               <li key={thread.id}>

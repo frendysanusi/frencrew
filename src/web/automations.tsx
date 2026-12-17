@@ -4,8 +4,9 @@ import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { Automation, Automations, Branches } from '../shared/types.ts';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
+import { PICKED, type Picked, SettingsPickers, settle } from './pickers.tsx';
 import { primary, SignInCard, secondary } from './signin.tsx';
-import { PICKED, type Picked, SettingsPickers, settle, threadLink, useThreadOptions } from './thread.tsx';
+import { threadLink, useThreadOptions } from './thread.tsx';
 
 // Monday first, as numbers the server counts from Sunday.
 const DAYS = [

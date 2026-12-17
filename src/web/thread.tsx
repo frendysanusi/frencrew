@@ -1,5 +1,15 @@
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Check, FileDiff, LoaderCircle, Paperclip, Square, Trash2, X } from 'lucide-react';
+import {
+  ArrowUp,
+  Check,
+  FileDiff,
+  GitBranch,
+  LoaderCircle,
+  Paperclip,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -12,6 +22,8 @@ import {
   useState,
 } from 'react';
 import { Streamdown } from 'streamdown';
+import { Button } from '@/components/ui/button.tsx';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.tsx';
 import type {
   Branches,
   Cli,
@@ -24,6 +36,7 @@ import type {
 import { ApiError, api, upload, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { DiffPanel } from './diff.tsx';
+import { AccessPicker, PICKED, SettingsPickers, settle } from './pickers.tsx';
 import { SIGN_IN, SignInCard, SignInDialog } from './signin.tsx';
 
 // Loaded when a terminal is first opened: it brings the terminal emulator with it.
@@ -87,7 +100,7 @@ function Composer(props: {
   return (
     <form
       onSubmit={send}
-      className="rounded-lg border border-border bg-background p-2 focus-within:border-primary"
+      className="rounded-2xl border bg-card/90 p-3 shadow-sm backdrop-blur transition-shadow focus-within:border-primary/60 focus-within:ring-[3px] focus-within:ring-ring/20"
     >
       <textarea
         value={text}
@@ -135,83 +148,32 @@ function Composer(props: {
             e.target.value = '';
           }}
         />
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           title="Attach files. They are copied into the workspace, under attachments/."
           aria-label="Attach files"
           disabled={props.disabled || sending}
           onClick={() => picker.current?.click()}
-          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+          className="cursor-pointer text-muted-foreground"
         >
-          <Paperclip size={16} />
-        </button>
+          <Paperclip />
+        </Button>
         {props.children}
-        {error ? (
-          <span className="text-sm text-destructive">{error}</span>
-        ) : (
-          <span className="text-xs text-muted-foreground">Enter to send, Shift+Enter for a new line</span>
-        )}
-        <button
-          type="submit"
-          disabled={blocked}
-          className="ml-auto rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
-        >
+        <span className="ml-auto text-xs text-muted-foreground max-sm:hidden">Enter to send</span>
+        <Button type="submit" size="sm" disabled={blocked} className="cursor-pointer max-sm:ml-auto">
           {props.sendLabel ?? 'Send'}
-        </button>
+          <ArrowUp aria-hidden />
+        </Button>
       </div>
+      {error && <p className="mt-2 px-1 text-sm text-destructive">{error}</p>}
     </form>
   );
 }
 
 // What each CLI is called where the page speaks of it.
 export const WHO = { claude: 'Claude', codex: 'Codex' };
-
-// `locked`: a Codex conversation, which has full access and nothing else.
-// `unattended`: an automation's run, where nobody is there to be asked.
-function AccessPicker(props: {
-  value: Thread['approvals'];
-  locked?: boolean;
-  unattended?: boolean;
-  onChange: (value: Thread['approvals']) => unknown;
-}) {
-  const [error, setError] = useState('');
-  if (props.locked) {
-    return (
-      <select
-        aria-label="Access"
-        disabled
-        value="full"
-        title="Codex cannot ask before it acts inside a sandbox, so its conversations always have full access there. Files and Network settings still apply."
-        className={`${field} max-w-full disabled:cursor-not-allowed disabled:opacity-60`}
-      >
-        <option value="full">Full access (always, for Codex)</option>
-      </select>
-    );
-  }
-  return (
-    <>
-      <select
-        aria-label="Access"
-        title="Ask first: Claude asks before it changes or runs anything. Auto: Claude asks only for what it judges risky. Full access: it never asks. All three stay inside the sandbox."
-        className={field}
-        value={props.value}
-        onChange={async (e) => {
-          setError('');
-          try {
-            await props.onChange(e.target.value as Thread['approvals']);
-          } catch (failure) {
-            setError((failure as Error).message);
-          }
-        }}
-      >
-        {!props.unattended && <option value="ask">Ask first</option>}
-        <option value="auto">Auto</option>
-        <option value="full">Full access</option>
-      </select>
-      {error && <span className="text-sm text-destructive">{error}</span>}
-    </>
-  );
-}
 
 // The models to pick from, read from the CLIs that are signed in. `signedOut`: none is.
 export function useThreadOptions() {
@@ -230,117 +192,6 @@ export function useThreadOptions() {
   }, []);
   useEffect(reload, [reload]);
   return { options, error, signedOut, reload };
-}
-
-// What a conversation starts with, as picked. `model` names its CLI too: `codex:gpt-…` or `claude:…`.
-export type Picked = {
-  model: string;
-  effort: string;
-  approvals: Thread['approvals'];
-  files: Thread['files'];
-  network: Thread['network'];
-};
-export const PICKED: Picked = {
-  model: '',
-  effort: '',
-  approvals: 'ask',
-  files: 'read_write',
-  network: 'open',
-};
-
-// What the picks come to with the models the CLIs offer now. Nothing picked is the first model.
-export function settle(options: ThreadOptions | null, picked: Picked) {
-  const key =
-    picked.model ||
-    (options?.models[0] ? `claude:${options.models[0].value}` : `codex:${options?.codex?.models[0]?.value}`);
-  const harness = options && key.startsWith('codex:') ? 'codex' : 'claude';
-  const cli = harness === 'codex' ? options?.codex : options;
-  const model = key.slice(harness.length + 1);
-  // Some models take fewer reasoning levels than their CLI lists.
-  const takes = cli?.models.find((m) => m.value === model)?.efforts;
-  const efforts = (cli?.efforts ?? []).filter((e) => !takes || takes.includes(e.value));
-  const effort = efforts.some((e) => e.value === picked.effort) ? picked.effort : '';
-  return { key, harness, model, efforts, effort } as const;
-}
-
-// The pickers for a model and its settings: where a conversation starts, and in an automation.
-export function SettingsPickers(props: {
-  options: ThreadOptions;
-  value: Picked;
-  unattended?: boolean;
-  onChange: (value: Picked) => void;
-}) {
-  const { options, value } = props;
-  const { key, harness, model, efforts, effort } = settle(options, value);
-  const set = (change: Partial<Picked>) => props.onChange({ ...value, ...change });
-  const groups = [
-    ['claude', 'Claude', options.models],
-    ['codex', 'Codex (OpenAI)', options.codex?.models ?? []],
-  ] as const;
-  const listed = groups.some(([cli, , models]) => cli === harness && models.some((m) => m.value === model));
-  return (
-    <>
-      <select
-        aria-label="Model"
-        className={field}
-        value={key}
-        onChange={(e) => set({ model: e.target.value })}
-      >
-        {!listed && <option value={key}>{model} (not offered now)</option>}
-        {groups.map(
-          ([cli, label, models]) =>
-            models.length > 0 && (
-              <optgroup key={cli} label={label}>
-                {models.map((m) => (
-                  <option key={m.value} value={`${cli}:${m.value}`} title={m.description}>
-                    {m.name}
-                  </option>
-                ))}
-              </optgroup>
-            ),
-        )}
-      </select>
-      <select
-        aria-label="Reasoning level"
-        className={field}
-        value={effort}
-        onChange={(e) => set({ effort: e.target.value })}
-      >
-        {!efforts.some((e) => e.value === 'default') && <option value="">Default reasoning</option>}
-        {efforts.map((e) => (
-          <option key={e.value} value={e.value === 'default' ? '' : e.value}>
-            {e.value === 'default' ? 'Default reasoning' : `Reasoning: ${e.name}`}
-          </option>
-        ))}
-      </select>
-      <AccessPicker
-        value={value.approvals}
-        locked={harness === 'codex'}
-        unattended={props.unattended}
-        onChange={(approvals) => set({ approvals })}
-      />
-      <select
-        aria-label="Files"
-        title="Read-only: nothing in the workspace can be changed. Set once, when the conversation starts."
-        className={field}
-        value={value.files}
-        onChange={(e) => set({ files: e.target.value as Thread['files'] })}
-      >
-        <option value="read_write">Files: read-write</option>
-        <option value="read_only">Files: read-only</option>
-      </select>
-      <select
-        aria-label="Network"
-        title="Offline: the sandbox reaches the servers of Claude and Codex and nothing else. Set once, when the conversation starts."
-        className={field}
-        value={value.network}
-        onChange={(e) => set({ network: e.target.value as Thread['network'] })}
-      >
-        <option value="open">Network: open</option>
-        <option value="offline">Network: offline</option>
-      </select>
-    </>
-  );
 }
 
 export function AssistantPage() {
@@ -453,34 +304,26 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
         {options ? (
           <>
             {project && branches && !empty && (
-              <select
-                aria-label="Branch"
-                title="The branch the work starts from. It goes on a new branch inside the sandbox."
-                className={`${field} max-w-48`}
-                value={branch}
-                onChange={(e) => setBranch(e.target.value)}
-              >
-                {branches.branches.map((name) => (
-                  <option key={name} value={name}>
-                    Branch: {name}
-                  </option>
-                ))}
-              </select>
+              <Select value={branch} onValueChange={setBranch}>
+                <SelectTrigger
+                  size="sm"
+                  aria-label="Branch"
+                  title="The branch the work starts from. It goes on a new branch inside the sandbox."
+                  className="max-w-48 cursor-pointer"
+                >
+                  <GitBranch aria-hidden />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {branches.branches.map((name) => (
+                    <SelectItem key={name} value={name}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
             <SettingsPickers options={options} value={picked} onChange={setPicked} />
-            {(['claude', 'codex'] as const).map(
-              (other) =>
-                (other === 'claude' ? options.models.length === 0 : !options.codex) && (
-                  <button
-                    key={other}
-                    type="button"
-                    className="cursor-pointer text-sm text-primary underline"
-                    onClick={() => setSigningIn(other)}
-                  >
-                    Sign in to {SIGN_IN[other].label} for its models
-                  </button>
-                ),
-            )}
           </>
         ) : (
           !error &&
@@ -492,6 +335,23 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
           )
         )}
       </Composer>
+      {options && (
+        <p className="flex flex-wrap gap-x-4 px-1 text-xs text-muted-foreground">
+          {(['claude', 'codex'] as const).map(
+            (other) =>
+              (other === 'claude' ? options.models.length === 0 : !options.codex) && (
+                <button
+                  key={other}
+                  type="button"
+                  className="cursor-pointer text-primary underline-offset-4 hover:underline"
+                  onClick={() => setSigningIn(other)}
+                >
+                  Sign in to {SIGN_IN[other].label} for its models
+                </button>
+              ),
+          )}
+        </p>
+      )}
     </div>
   );
 }
@@ -806,7 +666,7 @@ export function ThreadPage() {
     await navigate(
       thread?.projectId
         ? { to: '/projects/$projectId', params: { projectId: thread.projectId } }
-        : { to: '/assistant' },
+        : { to: '/' },
     );
   };
   const send = async (text: string, attachments: string[]) => {
