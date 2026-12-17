@@ -17,7 +17,7 @@ export const SIGN_IN: Record<Cli, { label: string; about: string; site: string }
 };
 
 export const primary =
-  'cursor-pointer rounded-md bg-accent px-3 py-1.5 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50';
+  'cursor-pointer rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50';
 export const secondary =
   'cursor-pointer rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -179,13 +179,13 @@ export function SignInDialog({ cli, onClose }: { cli: Cli; onClose: () => void }
         </p>
       )}
       {state === 'failed' && (
-        <p className="text-sm text-red-600">
+        <p className="text-sm text-destructive">
           {error || "The sign-in didn't finish."}
           {cli === 'codex' &&
             ' If it keeps failing, turn on device code sign-in in your ChatGPT security settings.'}
         </p>
       )}
-      {error && state === 'waiting' && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      {error && state === 'waiting' && <p className="mt-3 text-sm text-destructive">{error}</p>}
       <div className="mt-6 flex justify-end gap-2">
         {state === 'failed' && (
           <button type="button" className={secondary} onClick={close}>

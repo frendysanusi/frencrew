@@ -1,16 +1,24 @@
-import { LoaderCircle } from 'lucide-react';
+import { LoaderCircle, Monitor, Moon, Sun } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { Button } from '@/components/ui/button.tsx';
 import type { Cli, SignInStatus } from '../shared/types.ts';
 import { api } from './client.ts';
 import { primary, SIGN_IN, SignInDialog, secondary } from './signin.tsx';
 import { SkillsSection } from './skills.tsx';
+import { useTheme } from './theme.ts';
 
 const CLIS: Cli[] = ['claude', 'codex'];
+const THEMES = [
+  ['system', 'System', Monitor],
+  ['light', 'Light', Sun],
+  ['dark', 'Dark', Moon],
+] as const;
 
 export function SettingsPage() {
   const [status, setStatus] = useState<SignInStatus | null>(null);
   const [error, setError] = useState('');
   const [active, setActive] = useState<Cli | null>(null);
+  const { theme, setTheme } = useTheme();
 
   const load = useCallback(() => {
     api<SignInStatus>('GET', '/api/signin').then(setStatus, (e: Error) => setError(e.message));
@@ -39,11 +47,11 @@ export function SettingsPage() {
         </p>
       )}
       {status?.image === 'failed' && (
-        <p className="mb-4 text-sm text-red-600">
+        <p className="mb-4 text-sm text-destructive">
           The sandbox didn't build. Check that Docker is running, then reload.
         </p>
       )}
-      {error && <p className="mb-4 text-sm text-red-600">{error}</p>}
+      {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
       <ul className="divide-y divide-border rounded-md border border-border">
         {CLIS.map((cli) => {
           const signedIn = ready && status[cli];
@@ -80,6 +88,26 @@ export function SettingsPage() {
           );
         })}
       </ul>
+      <h2 className="mt-10 mb-1 font-medium">Appearance</h2>
+      <p className="mb-4 text-sm text-muted-foreground">
+        How frencrew looks in this browser. System follows your computer's light or dark setting.
+      </p>
+      <div role="radiogroup" aria-label="Theme" className="inline-flex gap-1 rounded-lg border p-1">
+        {THEMES.map(([value, label, Icon]) => (
+          <Button
+            key={value}
+            role="radio"
+            aria-checked={theme === value}
+            variant={theme === value ? 'default' : 'ghost'}
+            size="sm"
+            className="cursor-pointer"
+            onClick={() => setTheme(value)}
+          >
+            <Icon aria-hidden />
+            {label}
+          </Button>
+        ))}
+      </div>
       <SkillsSection />
       {active && (
         <SignInDialog
