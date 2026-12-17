@@ -29,7 +29,7 @@ export const PICKED: Picked = {
   network: 'open',
 };
 
-const ACCESS = { ask: 'Ask first', auto: 'Auto', full: 'Full access' };
+export const ACCESS = { ask: 'Ask first', auto: 'Auto', full: 'Full access' };
 
 // What the picks come to with the models the CLIs offer now. Nothing picked is the first model.
 export function settle(options: ThreadOptions | null, picked: Picked) {
