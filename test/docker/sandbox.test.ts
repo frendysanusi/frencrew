@@ -84,6 +84,7 @@ afterAll(async () => {
     `${PREFIX}-home4`,
     `${PREFIX}-home5`,
     `${PREFIX}-home6`,
+    `${PREFIX}-home7`,
     `${PREFIX}-work4`,
     `${PREFIX}-work5`,
     `${PREFIX}-work6`,
@@ -692,26 +693,34 @@ describe('login sync', () => {
       .map((f) => `mkdir -p "$(dirname ${f})" && echo first > ${f} && touch -d 2026-01-01 ${f}`)
       .join(' && ');
     await inVolume(sb.loginVolume, seed);
-    expect(await sb.syncLogin(home)).toBe(false);
-    expect((await inVolume(home, `cat ${files}`)).split(/\r?\n/)).toEqual(['first', 'first', 'first']);
+    // A home gets the login of its own CLI, and not the other's.
+    expect(await sb.syncLogin(home, 'claude')).toBe(false);
+    expect((await inVolume(home, `cat ${files} 2>/dev/null`)).split(/\r?\n/)).toEqual(['first', 'first']);
 
     // A sandbox renews its credential and changes its own state file.
     await inVolume(
       home,
       'echo renewed > /home/agent/.claude/.credentials.json && echo mine > /home/agent/.claude.json',
     );
-    expect(await sb.syncLogin(home)).toBe(true);
+    expect(await sb.syncLogin(home, 'claude')).toBe(true);
     expect((await inVolume(sb.loginVolume, `cat ${files}`)).split(/\r?\n/)).toEqual([
       'first',
       'renewed',
       'first',
     ]);
-    expect(await sb.syncLogin(home)).toBe(false);
+    expect(await sb.syncLogin(home, 'claude')).toBe(false);
 
     // Another sandbox's stale home picks the renewed credential up.
     const stale = `${PREFIX}-home3`;
     await inVolume(stale, seed);
-    expect(await sb.syncLogin(stale)).toBe(false);
+    expect(await sb.syncLogin(stale, 'claude')).toBe(false);
     expect((await inVolume(stale, 'cat /home/agent/.claude/.credentials.json')).trim()).toBe('renewed');
+    // The other CLI's login, left there by an earlier version, is taken out.
+    expect((await inVolume(stale, 'ls -A /home/agent/.codex')).trim()).toBe('');
+    const codex = `${PREFIX}-home7`;
+    expect(await sb.syncLogin(codex, 'codex')).toBe(false);
+    expect(
+      (await inVolume(codex, 'cd /home/agent && ls -A .codex && ls -A | grep -c claude')).split(/\r?\n/),
+    ).toEqual(['auth.json', '0']);
   }, 60_000);
 });

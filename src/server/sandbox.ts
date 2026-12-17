@@ -5,6 +5,7 @@ import { PassThrough, Readable, Transform, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import Docker from 'dockerode';
+import type { Cli } from '../shared/types.ts';
 
 const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
 export const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
@@ -13,8 +14,16 @@ const IMAGE_REPO = 'frencrew-sandbox';
 const THREAD_LABEL = 'frencrew.thread';
 const OFFLINE_LABEL = 'frencrew.offline';
 const PROXY_PORT = 3128;
-// All an offline sandbox can reach: what Claude needs to talk to its model and renew its login.
-const OFFLINE_HOSTS = ['api.anthropic.com', 'mcp-proxy.anthropic.com', 'platform.claude.com'];
+// All an offline sandbox can reach: what Claude and Codex need to talk to their models and renew
+// their logins.
+const OFFLINE_HOSTS = [
+  'api.anthropic.com',
+  'mcp-proxy.anthropic.com',
+  'platform.claude.com',
+  'chatgpt.com',
+  'auth.openai.com',
+  'api.openai.com',
+];
 // A thread's terminal is a tmux session, so it outlives the browsers that show it.
 const TMUX = ['tmux', '-u', '-f', '/dev/null'];
 const TERMINAL = 'main';
@@ -24,9 +33,9 @@ const LOCKED = { ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-p
 export type Access = { readOnly?: boolean; offline?: boolean };
 // `back`: credentials, which a sandbox may renew. `.claude.json` also holds a thread's own state.
 const LOGIN_FILES = [
-  { file: '.claude.json', back: false },
-  { file: '.claude/.credentials.json', back: true },
-  { file: '.codex/auth.json', back: true },
+  { cli: 'claude', file: '.claude.json', back: false },
+  { cli: 'claude', file: '.claude/.credentials.json', back: true },
+  { cli: 'codex', file: '.codex/auth.json', back: true },
 ];
 
 export type Sandboxes = ReturnType<typeof createSandboxes>;
@@ -651,10 +660,12 @@ done`;
   // Newest wins, per file, between the login volume and a home volume. The CLIs renew their
   // credentials in place and each renewal ends the old one, so a home's newer copy must get back.
   // The server never reads the files. Returns true when the login volume was updated.
-  async function syncLogin(home: string) {
-    const script = LOGIN_FILES.map(({ file, back }) => {
+  // A home holds the login of the CLI that runs there and not the other's, which its agent could read.
+  async function syncLogin(home: string, cli: Cli) {
+    const script = LOGIN_FILES.map(({ file, back, cli: owner }) => {
       const login = `/login/${file}`;
       const mine = `/home/agent/${file}`;
+      if (owner !== cli) return `rm -f "${mine}"`;
       const copyIn = `if [ -f "${login}" ] && { [ ! -f "${mine}" ] || [ "${login}" -nt "${mine}" ]; }; then mkdir -p "$(dirname "${mine}")" && cp -p "${login}" "${mine}" || exit 1`;
       const copyBack = `elif [ -f "${login}" ] && [ "${mine}" -nt "${login}" ]; then cp -p "${mine}" "${login}.new" && mv "${login}.new" "${login}" && back=10 || exit 1`;
       return `${copyIn}\n${back ? `${copyBack}\n` : ''}fi`;

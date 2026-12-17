@@ -159,11 +159,29 @@ function Composer(props: {
   );
 }
 
+// What each CLI is called where the page speaks of it.
+export const WHO = { claude: 'Claude', codex: 'Codex' };
+
+// `locked`: a Codex conversation, which has full access and nothing else.
 function AccessPicker(props: {
   value: Thread['approvals'];
+  locked?: boolean;
   onChange: (value: Thread['approvals']) => unknown;
 }) {
   const [error, setError] = useState('');
+  if (props.locked) {
+    return (
+      <select
+        aria-label="Access"
+        disabled
+        value="full"
+        title="Codex cannot ask before it acts inside a sandbox, so its conversations always have full access there. Files and Network settings still apply."
+        className={`${field} max-w-full disabled:cursor-not-allowed disabled:opacity-60`}
+      >
+        <option value="full">Full access (always, for Codex)</option>
+      </select>
+    );
+  }
   return (
     <>
       <select
@@ -232,12 +250,25 @@ export function NewThread({ project }: { project?: Project }) {
   }, [projectId]);
   const empty = branches?.branches.length === 0;
 
+  // A model is picked together with the CLI that runs it: `codex:gpt-…` or `claude:…`.
+  const picked =
+    model ||
+    (options?.models[0] ? `claude:${options.models[0].value}` : `codex:${options?.codex?.models[0]?.value}`);
+  const harness = picked.startsWith('codex:') ? 'codex' : 'claude';
+  const who = WHO[harness];
+  const cli = harness === 'codex' ? options?.codex : options;
+  // Some models take fewer reasoning levels than their CLI lists.
+  const takes = cli?.models.find((m) => m.value === picked.slice(harness.length + 1))?.efforts;
+  const efforts = (cli?.efforts ?? []).filter((e) => !takes || takes.includes(e.value));
+  const level = efforts.some((e) => e.value === effort) ? effort : '';
+
   const start = async (text: string, attachments: string[]) => {
     const thread = await api<Thread>('POST', '/api/threads', {
       text,
       attachments,
-      model: model || options?.models[0]?.value,
-      effort: effort || null,
+      harness,
+      model: picked.slice(harness.length + 1),
+      effort: level || null,
       approvals,
       files,
       network,
@@ -252,14 +283,16 @@ export function NewThread({ project }: { project?: Project }) {
       <p className="text-sm text-muted-foreground">
         {project ? (
           <>
-            Claude works on a copy of the branch you pick, at its last commit, inside its own sandbox.{' '}
+            {who} works on a copy of the branch you pick, at its last commit, inside its own sandbox.{' '}
             <span className="break-all font-mono text-xs">{project.path}</span> is never changed, and files
             you have not committed are not copied.
           </>
         ) : (
-          'Claude works in its own sandbox with an empty workspace.'
+          `${who} works in its own sandbox with an empty workspace.`
         )}{' '}
-        With Ask first, it asks before it changes or runs anything.
+        {harness === 'codex'
+          ? 'Codex cannot ask before it acts there, so it always has full access inside the sandbox.'
+          : 'With Ask first, it asks before it changes or runs anything.'}
       </p>
       {branchError && <p className="text-sm text-red-600">{branchError}</p>}
       {empty && (
@@ -276,7 +309,7 @@ export function NewThread({ project }: { project?: Project }) {
         </p>
       )}
       <Composer
-        placeholder={project ? 'What should Claude do in this repo?' : 'Ask Claude anything'}
+        placeholder={project ? `What should ${who} do in this repo?` : `Ask ${who} anything`}
         autoFocus
         disabled={!options || (!!project && !branch)}
         onSend={start}
@@ -286,7 +319,7 @@ export function NewThread({ project }: { project?: Project }) {
             {project && branches && !empty && (
               <select
                 aria-label="Branch"
-                title="The branch Claude starts from. Its work goes on a new branch inside the sandbox."
+                title="The branch the work starts from. It goes on a new branch inside the sandbox."
                 className={`${field} max-w-48`}
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
@@ -301,28 +334,43 @@ export function NewThread({ project }: { project?: Project }) {
             <select
               aria-label="Model"
               className={field}
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
+              value={picked}
+              onChange={(e) => {
+                setModel(e.target.value);
+              }}
             >
-              {options.models.map((m) => (
-                <option key={m.value} value={m.value} title={m.description}>
-                  {m.name}
-                </option>
-              ))}
+              {(
+                [
+                  ['claude', 'Claude', options.models],
+                  ['codex', 'Codex (OpenAI)', options.codex?.models ?? []],
+                ] as const
+              ).map(
+                ([cli, label, models]) =>
+                  models.length > 0 && (
+                    <optgroup key={cli} label={label}>
+                      {models.map((m) => (
+                        <option key={m.value} value={`${cli}:${m.value}`} title={m.description}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ),
+              )}
             </select>
             <select
               aria-label="Reasoning level"
               className={field}
-              value={effort}
+              value={level}
               onChange={(e) => setEffort(e.target.value)}
             >
-              {options.efforts.map((e) => (
+              {!efforts.some((e) => e.value === 'default') && <option value="">Default reasoning</option>}
+              {efforts.map((e) => (
                 <option key={e.value} value={e.value === 'default' ? '' : e.value}>
                   {e.value === 'default' ? 'Default reasoning' : `Reasoning: ${e.name}`}
                 </option>
               ))}
             </select>
-            <AccessPicker value={approvals} onChange={setApprovals} />
+            <AccessPicker value={approvals} locked={harness === 'codex'} onChange={setApprovals} />
             <select
               aria-label="Files"
               title="Read-only: nothing in the workspace can be changed. Set once, when the conversation starts."
@@ -335,7 +383,7 @@ export function NewThread({ project }: { project?: Project }) {
             </select>
             <select
               aria-label="Network"
-              title="Offline: the sandbox reaches Claude's own servers and nothing else. Set once, when the conversation starts."
+              title="Offline: the sandbox reaches the servers of Claude and Codex and nothing else. Set once, when the conversation starts."
               className={field}
               value={network}
               onChange={(e) => setNetwork(e.target.value as Thread['network'])}
@@ -348,7 +396,7 @@ export function NewThread({ project }: { project?: Project }) {
           !error && (
             <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
               <LoaderCircle size={14} className="animate-spin" aria-hidden />
-              Asking Claude for its models. This takes a few seconds after a restart.
+              Asking for the models. This takes a few seconds after a restart.
             </span>
           )
         )}
@@ -552,7 +600,7 @@ function Item({ item, threadId }: { item: TimelineItem; threadId: string }) {
           ))}
           {item.state && (
             <span className="text-xs text-muted-foreground">
-              {item.state === 'queued' ? 'Queued. Sent when Claude finishes.' : 'Not sent'}
+              {item.state === 'queued' ? 'Queued. Sent when the current turn finishes.' : 'Not sent'}
             </span>
           )}
         </div>
@@ -601,6 +649,7 @@ export function ThreadPage() {
   const working = thread?.status === 'working' || asking;
   const [stopError, setStopError] = useState('');
   const terminal = thread?.terminal ?? false;
+  const who = WHO[thread?.harness ?? 'claude'];
   const [changes, setChanges] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState('');
@@ -672,7 +721,7 @@ export function ThreadPage() {
                 [
                   thread.projectId && (project?.name ?? 'project'),
                   thread.branch && `from ${thread.branch}`,
-                  thread.model,
+                  thread.harness === 'codex' ? `Codex · ${thread.model}` : thread.model,
                   thread.effort && `${thread.effort} reasoning`,
                   thread.files === 'read_only' && 'read-only',
                   thread.network === 'offline' && 'offline',
@@ -688,7 +737,8 @@ export function ThreadPage() {
             >
               {(['chat', 'terminal'] as const).map((view) => {
                 const on = (view === 'terminal') === terminal;
-                const blocked = view === 'terminal' && !terminal && working;
+                const codex = view === 'terminal' && thread?.harness === 'codex';
+                const blocked = (view === 'terminal' && !terminal && working) || codex;
                 return (
                   <button
                     key={view}
@@ -696,11 +746,13 @@ export function ThreadPage() {
                     aria-pressed={on}
                     disabled={blocked}
                     title={
-                      blocked
-                        ? 'Wait until Claude has finished.'
-                        : view === 'terminal'
-                          ? "Claude's own terminal UI, in this conversation's sandbox."
-                          : undefined
+                      codex
+                        ? 'Not available for Codex conversations yet.'
+                        : blocked
+                          ? `Wait until ${who} has finished.`
+                          : view === 'terminal'
+                            ? "Claude's own terminal UI, in this conversation's sandbox."
+                            : undefined
                     }
                     onClick={() => show(view)}
                     className={`flex items-center gap-1 rounded px-2 py-1 capitalize disabled:cursor-not-allowed disabled:opacity-50 ${on ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
@@ -759,10 +811,10 @@ export function ThreadPage() {
                 <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
                   {!asking && <LoaderCircle size={14} className="animate-spin" aria-hidden />}
                   {asking
-                    ? 'Claude is waiting for your answer.'
+                    ? `${who} is waiting for your answer.`
                     : thread?.waiting
                       ? 'Waiting for a free sandbox. Three others are working.'
-                      : 'Claude is working…'}
+                      : `${who} is working…`}
                   <button
                     type="button"
                     onClick={() => {
@@ -796,6 +848,7 @@ export function ThreadPage() {
               {thread && (
                 <AccessPicker
                   value={thread.approvals}
+                  locked={thread.harness === 'codex'}
                   onChange={(approvals) => api('PATCH', `/api/threads/${threadId}`, { approvals })}
                 />
               )}
@@ -808,6 +861,7 @@ export function ThreadPage() {
           key={threadId}
           threadId={threadId}
           title={thread.title}
+          who={who}
           working={working}
           terminal={!!thread.terminal}
           onClose={() => setChanges(false)}

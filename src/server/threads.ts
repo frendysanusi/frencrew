@@ -34,12 +34,27 @@ import * as schema from './schema.ts';
 import { type Change, cap, finish, newTurn, readQuestions, type Turn, translate } from './translate.ts';
 
 const { threads, events } = schema;
-const ADAPTER = ['claude-agent-acp'];
+// What differs between the two CLIs: the adapter that speaks ACP for it, what it calls its
+// reasoning level, and what it must be told a client can do.
+const HARNESS = {
+  // Without the form capability the adapter doesn't offer Claude its question tool.
+  claude: {
+    name: 'Claude',
+    adapter: ['claude-agent-acp'],
+    effort: 'effort',
+    can: { elicitation: { form: {} } },
+  },
+  codex: { name: 'Codex', adapter: ['codex-acp'], effort: 'reasoning_effort', can: {} },
+} as const;
+type Harness = keyof typeof HARNESS;
+// Codex cannot ask before it acts inside a sandbox: its own sandbox does not start there, and its
+// other modes need it. So it always runs in this one, inside ours.
+const CODEX_MODE = 'agent-full-access';
 const SESSION = { cwd: '/workspace', mcpServers: [] };
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const VALUE = /^[\w.[\]-]{1,64}$/;
 const MAX_MESSAGE = 100_000;
-const SIGN_IN = 'Sign in to Claude in Settings first.';
+const signInFirst = (harness: Harness) => `Sign in to ${HARNESS[harness].name} in Settings first.`;
 const MAX_SANDBOXES = 3;
 const IDLE_MS = 10 * 60_000;
 const STOP_MS = 5_000;
@@ -90,13 +105,14 @@ type RequestItem = Extract<TimelineItem, { kind: 'request' }>;
 type Ask = { item: RequestItem; close: (answer: RequestAnswer | null) => void };
 // `login`: which version of the shared login this sandbox last synced with.
 // `proxy`: the offline proxy's address when this sandbox started, which is all it may reach.
-type Live = { acp: Acp; sessionId: string; login: number; proxy?: string };
+type Live = { acp: Acp; sessionId: string; login: number; proxy?: string; harness: Harness };
 type Deps = {
   db: BetterSQLite3Database<typeof schema>;
   sb: Sandboxes;
   prefix: string;
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
+  codexSignedIn?: () => Promise<boolean>;
   projects?: Pick<Projects, 'source' | 'identity' | 'bring' | 'suggest'>;
   // Where uploaded files wait. Without it, nothing can be attached.
   uploads?: string;
@@ -132,6 +148,7 @@ export function createThreads({
   prefix,
   broadcast,
   claudeSignedIn,
+  codexSignedIn = async () => false,
   projects,
   uploads,
   skills,
@@ -170,8 +187,8 @@ export function createThreads({
   const gone = (id: string) => stopped || deleted.has(id);
   // Goes up whenever a sandbox hands back a renewed login, so the others know to fetch it.
   let loginVersion = 0;
-  let options: ThreadOptions | undefined;
-  let probing: Promise<ThreadOptions> | undefined;
+  const options: Partial<Record<Harness, { models: Choice[]; efforts: Choice[] }>> = {};
+  const probing: Partial<Record<Harness, Promise<void>>> = {};
 
   const names = (id: string) => {
     const container = `${prefix}-thread-${id}`;
@@ -188,6 +205,7 @@ export function createThreads({
   const toThread = (row: Row): Thread => ({
     id: row.id,
     title: row.title,
+    harness: row.harness,
     model: row.model,
     effort: row.effort,
     status: row.status,
@@ -263,14 +281,29 @@ export function createThreads({
     }
   }
 
-  async function syncLogin(home: string) {
-    if (await sb.syncLogin(home)) loginVersion++;
+  async function syncLogin(home: string, harness: Harness) {
+    if (await sb.syncLogin(home, harness)) loginVersion++;
     return loginVersion;
   }
+  // A thread that was deleted meanwhile is still known by its session.
+  const harnessOf = (id: string) => sessions.get(id)?.harness ?? find(id)?.harness ?? 'claude';
+  const syncThread = (id: string) => syncLogin(names(id).home, harnessOf(id));
 
-  function remember(started: Record<string, unknown>) {
+  const signedIn = (harness: Harness) => (harness === 'codex' ? codexSignedIn() : claudeSignedIn());
+
+  function remember(started: Record<string, unknown>, harness: Harness) {
     const models = choices(started, 'model');
-    if (models.length) options = { models, efforts: choices(started, 'effort') };
+    // Codex also lists each model with each reasoning level it takes, as `model[level]`.
+    const listed = (started.models as { availableModels?: { modelId?: unknown }[] } | undefined)
+      ?.availableModels;
+    for (const model of harness === 'codex' ? models : []) {
+      const levels = (listed ?? []).flatMap(({ modelId }) => {
+        const [, name, level] = /^(.+)\[([^[\]]+)\]$/.exec(String(modelId)) ?? [];
+        return name === model.value && level ? [level] : [];
+      });
+      if (levels.length) model.efforts = levels;
+    }
+    if (models.length) options[harness] = { models, efforts: choices(started, HARNESS[harness].effort) };
   }
 
   // Shows a card in the thread and waits for its answer, which is null if nobody gave one.
@@ -359,12 +392,11 @@ export function createThreads({
     closeAsk(id, requestId, { answers: given }, said.join('; ') || 'Skipped');
   }
 
-  async function connect(container: string, handlers: AcpHandlers) {
-    const acp = connectAcp(await sb.spawn(container, ADAPTER, discard()), handlers);
+  async function connect(container: string, handlers: AcpHandlers, harness: Harness) {
+    const acp = connectAcp(await sb.spawn(container, [...HARNESS[harness].adapter], discard()), handlers);
     await acp.call('initialize', {
       protocolVersion: 1,
-      // Without the form capability the adapter doesn't offer Claude its question tool.
-      clientCapabilities: { elicitation: { form: {} } },
+      clientCapabilities: HARNESS[harness].can,
       clientInfo: { name: 'frencrew', version: '0' },
     });
     return acp;
@@ -395,7 +427,7 @@ export function createThreads({
       if (aborted()) throw new Stopped();
     };
     await sb.remove(container);
-    const login = await syncLogin(home);
+    const login = await syncLogin(home, row.harness);
     alive();
     // A project thread's first sandbox starts from a clone of its branch. Later ones keep the workspace.
     if (projects && row.projectId && row.branch && !row.sessionId) {
@@ -427,14 +459,19 @@ export function createThreads({
 
   async function launch(row: Row, aborted: () => boolean): Promise<Live> {
     const { container, login, proxy, alive } = await boot(row, aborted);
-    const acp = await connect(container, {
-      onUpdate: (update) => {
-        const turn = turns.get(row.id);
-        if (turn) apply(row.id, translate(turn, update));
+    const { harness } = row;
+    const acp = await connect(
+      container,
+      {
+        onUpdate: (update) => {
+          const turn = turns.get(row.id);
+          if (turn) apply(row.id, translate(turn, update));
+        },
+        onPermission: (request, withdrawn) => permit(row.id, request, withdrawn),
+        onQuestion: (request, withdrawn) => question(row.id, request, withdrawn),
       },
-      onPermission: (request, withdrawn) => permit(row.id, request, withdrawn),
-      onQuestion: (request, withdrawn) => question(row.id, request, withdrawn),
-    });
+      harness,
+    );
     acp.closed.then(() => {
       if (sessions.get(row.id)?.acp === acp) sessions.delete(row.id);
     });
@@ -450,7 +487,7 @@ export function createThreads({
         add(row.id, {
           id: randomUUID(),
           kind: 'notice',
-          text: "Claude couldn't reopen the earlier conversation, so it continues without its memory of it.",
+          text: `${HARNESS[harness].name} couldn't reopen the earlier conversation, so it continues without its memory of it.`,
         });
       }
     }
@@ -460,13 +497,14 @@ export function createThreads({
       alive();
       update(row.id, { sessionId });
     }
-    remember(started);
+    remember(started, harness);
     await acp.call('session/set_config_option', { sessionId, configId: 'model', value: row.model });
     if (row.effort) {
-      await acp.call('session/set_config_option', { sessionId, configId: 'effort', value: row.effort });
+      const configId = HARNESS[harness].effort;
+      await acp.call('session/set_config_option', { sessionId, configId, value: row.effort });
     }
     alive();
-    const live = { acp, sessionId, login, proxy };
+    const live = { acp, sessionId, login, proxy, harness };
     sessions.set(row.id, live);
     return live;
   }
@@ -475,12 +513,13 @@ export function createThreads({
   // If Docker cannot remove it, it is still running and keeps its place among the three.
   async function retire(id: string) {
     const { container, home } = names(id);
+    const harness = harnessOf(id);
     clearTimeout(idleTimers.get(id));
     idleTimers.delete(id);
     await sb.remove(container);
     sessions.delete(id);
     // After the removal, so nothing in the sandbox can renew the login once it is copied back.
-    await syncLogin(home).catch(() => {});
+    await syncLogin(home, harness).catch(() => {});
     holders.delete(id);
     for (const wake of [...waiting.values()]) wake();
   }
@@ -533,7 +572,7 @@ export function createThreads({
       const row = find(id);
       if (!row) return;
       const live = await open(row, stoppedNow);
-      if (live.login !== loginVersion) live.login = await syncLogin(names(id).home);
+      if (live.login !== loginVersion) live.login = await syncThread(id);
       if (stoppedNow()) throw new Stopped();
       // Every turn starts in the mode the thread has now, whatever happened since the last one.
       await setMode(live, find(id)?.approvals ?? 'ask');
@@ -558,7 +597,7 @@ export function createThreads({
       if (!stoppedNow()) {
         failure =
           error instanceof AcpError
-            ? `Claude returned an error (code ${error.code}).`
+            ? `${HARNESS[find(id)?.harness ?? 'claude'].name} returned an error (code ${error.code}).`
             : `The sandbox stopped: ${(error as Error).message}`;
       }
     } finally {
@@ -576,7 +615,7 @@ export function createThreads({
     }
     settle(id);
     const live = sessions.get(id);
-    if (live) live.login = await syncLogin(names(id).home).catch(() => live.login);
+    if (live) live.login = await syncThread(id).catch(() => live.login);
   }
 
   // One message is finished. After the last one the thread rests, and its sandbox starts to idle.
@@ -660,12 +699,18 @@ export function createThreads({
   }
 
   const setMode = (live: Live, approvals: Row['approvals']) =>
-    live.acp.call('session/set_mode', { sessionId: live.sessionId, modeId: MODE[approvals] });
+    live.acp.call('session/set_mode', {
+      sessionId: live.sessionId,
+      modeId: live.harness === 'codex' ? CODEX_MODE : MODE[approvals],
+    });
 
   // Applies from the agent's next action. A running session must take it before it counts.
   async function setApprovals(id: string, approvals: unknown): Promise<Thread> {
-    need(id);
+    const { harness } = need(id);
     if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
+    if (harness === 'codex' && approvals !== 'full') {
+      throw new ThreadError(409, 'Codex conversations always run with Full access.');
+    }
     const live = sessions.get(id);
     if (live) {
       await setMode(live, approvals).catch(() => {
@@ -748,9 +793,12 @@ export function createThreads({
     network?: unknown;
     projectId?: unknown;
     branch?: unknown;
+    harness?: unknown;
   }): Promise<Thread> {
     const text = message(input.text);
-    const { model, effort, approvals = 'ask', files: access = 'read_write', network = 'open' } = input;
+    const { model, effort, files: access = 'read_write', network = 'open', harness = 'claude' } = input;
+    if (harness !== 'claude' && harness !== 'codex') throw new ThreadError(400, 'Pick a model.');
+    const approvals = harness === 'codex' ? 'full' : (input.approvals ?? 'ask');
     if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
     if (access !== 'read_write' && access !== 'read_only')
       throw new ThreadError(400, 'Pick a files setting.');
@@ -769,7 +817,7 @@ export function createThreads({
         throw error instanceof ProjectError ? new ThreadError(error.status, error.message) : error;
       });
     }
-    if (!(await claudeSignedIn())) throw new ThreadError(409, SIGN_IN);
+    if (!(await signedIn(harness))) throw new ThreadError(409, signInFirst(harness));
     const files = attachments(input.attachments);
     const row = db
       .insert(threads)
@@ -781,7 +829,7 @@ export function createThreads({
         title: text.trim().split('\n', 1)[0]?.slice(0, 60) ?? 'New thread',
         model,
         effort: effort && effort !== 'default' ? effort : null,
-        harness: 'claude',
+        harness,
         approvals,
         files: access,
         network,
@@ -852,7 +900,7 @@ export function createThreads({
     const { projectId, branch } = row;
     if (!projects || !projectId || !branch) throw new ThreadError(404, 'This conversation has no repo.');
     if (terminals.has(id)) throw new ThreadError(409, 'Close the terminal first.');
-    if (busy(id)) throw new ThreadError(409, 'Wait until Claude has finished.');
+    if (busy(id)) throw new ThreadError(409, `Wait until ${HARNESS[row.harness].name} has finished.`);
     const message = typeof input.message === 'string' ? input.message.replaceAll('\0', '').trim() : '';
     if (!message) throw new ThreadError(400, 'Type a commit message.');
     if (message.length > MAX_COMMIT_MESSAGE) {
@@ -900,7 +948,10 @@ export function createThreads({
   async function openTerminal(id: string, size: { cols: number; rows: number }) {
     const row = need(id);
     if (terminals.has(id)) return;
-    if (busy(id)) throw new ThreadError(409, 'Wait until Claude has finished.');
+    if (busy(id)) throw new ThreadError(409, `Wait until ${HARNESS[row.harness].name} has finished.`);
+    if (row.harness === 'codex') {
+      throw new ThreadError(409, 'The terminal is not available for Codex conversations yet.');
+    }
     if (!row.sessionId) throw new ThreadError(409, 'Send a message first.');
     const terminal: Terminal = { viewers: 0 };
     // Set before anything is awaited: from here on, chat messages are refused.
@@ -953,9 +1004,9 @@ export function createThreads({
     // One that is still starting gives up, even while it waits for a sandbox, and is over before this returns.
     waiting.get(id)?.();
     await terminal.ready;
-    const { container, home } = names(id);
+    const { container } = names(id);
     await sb.endTerminal(container);
-    await syncLogin(home).catch(() => {});
+    await syncThread(id).catch(() => {});
     if (gone(id) || terminals.has(id)) return;
     rest(id);
     announce(id);
@@ -1033,43 +1084,61 @@ export function createThreads({
 
   const list = (): Thread[] => db.select().from(threads).orderBy(desc(threads.updatedAt)).all().map(toThread);
 
-  // Asks Claude itself, in a throwaway sandbox. Later sessions keep the answer fresh.
-  async function probe(): Promise<ThreadOptions> {
-    const container = `${prefix}-options`;
+  // Asks the CLI itself, in a throwaway sandbox. Later sessions keep the answer fresh.
+  async function probe(harness: Harness) {
+    const container = `${prefix}-options-${harness}`;
     const home = `${container}-home`;
     await sb.remove(container);
     try {
-      await syncLogin(home);
+      await syncLogin(home, harness);
       await sb.create(container, { home }, true);
       await sb.start(container);
-      const acp = await connect(container, {
-        onUpdate: () => {},
-        onPermission: () => null,
-        onQuestion: () => ({ action: 'cancel' }),
-      });
-      remember(await acp.call('session/new', SESSION));
+      const acp = await connect(
+        container,
+        { onUpdate: () => {}, onPermission: () => null, onQuestion: () => ({ action: 'cancel' }) },
+        harness,
+      );
+      remember(await acp.call('session/new', SESSION), harness);
     } finally {
       await sb.remove(container);
-      await syncLogin(home).catch(() => {});
+      await syncLogin(home, harness).catch(() => {});
       await sb.removeVolume(home).catch(() => {});
     }
-    if (!options) throw new Error('Claude did not list its models.');
-    return options;
+    if (!options[harness]) throw new Error(`${HARNESS[harness].name} did not list its models.`);
   }
 
-  async function getOptions(): Promise<ThreadOptions> {
-    if (options) return options;
-    if (!(await claudeSignedIn())) throw new ThreadError(409, SIGN_IN);
-    probing ??= probe().finally(() => {
-      probing = undefined;
+  async function offered(harness: Harness) {
+    if (options[harness]) return options[harness];
+    if (!(await signedIn(harness))) return undefined;
+    probing[harness] ??= probe(harness).finally(() => {
+      delete probing[harness];
     });
-    return probing;
+    await probing[harness];
+    return options[harness];
+  }
+
+  // What can be picked for a new conversation: the models of each CLI that is signed in.
+  // One failing to list its models does not take the other's away.
+  async function getOptions(): Promise<ThreadOptions> {
+    const failures: unknown[] = [];
+    const [claude, codex] = await Promise.all(
+      (['claude', 'codex'] as const).map((harness) =>
+        offered(harness).catch((error) => {
+          failures.push(error);
+          return undefined;
+        }),
+      ),
+    );
+    if (!claude && !codex) throw failures[0] ?? new ThreadError(409, signInFirst('claude'));
+    for (const error of failures) console.error(`options: ${(error as Error).message}`);
+    return { models: claude?.models ?? [], efforts: claude?.efforts ?? [], ...(codex && { codex }) };
   }
 
   // A new sign-in replaces the login, and may be another account with other models.
   function loginChanged() {
     loginVersion++;
-    options = undefined;
+    delete options.claude;
+    delete options.codex;
   }
 
   // Sessions live in this process, so sandboxes and turns from an earlier run are over.
@@ -1110,7 +1179,7 @@ export function createThreads({
     for (const id of asks.keys()) closeAsks(id);
     await sb.removeThreadContainers().catch(() => {});
     // A login renewed in a sandbox that just went must not be lost with it.
-    for (const id of holders.keys()) await syncLogin(names(id).home).catch(() => {});
+    for (const id of holders.keys()) await syncThread(id).catch(() => {});
   }
 
   return {

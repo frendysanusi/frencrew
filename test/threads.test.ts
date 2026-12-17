@@ -36,6 +36,35 @@ const DURING_PROMPT = RECORDED.slice(
   -1,
 );
 
+// What the real Codex adapter lists for a new session, shortened.
+const CODEX_SESSION = {
+  sessionId: 'codex-1',
+  configOptions: [
+    {
+      id: 'model',
+      options: [
+        { value: 'gpt-6-luna', name: '6 Luna' },
+        { value: 'gpt-6-mini', name: '6 Mini' },
+      ],
+    },
+    {
+      id: 'reasoning_effort',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ],
+  // Each model with each reasoning level it takes: the small one has no `high`.
+  models: {
+    availableModels: [
+      { modelId: 'gpt-6-luna[low]' },
+      { modelId: 'gpt-6-luna[high]' },
+      { modelId: 'gpt-6-mini[low]' },
+    ],
+  },
+};
+
 // What the real adapter sent for a shell command and for two questions, shortened.
 const PERMISSION = {
   id: 0,
@@ -88,6 +117,8 @@ const HOST = '127.0.0.1:7420';
 function fakeSandboxes(
   opts: {
     resumeFails?: boolean;
+    // The adapter whose new session fails.
+    noModels?: string;
     ignoreCancel?: boolean;
     hangOn?: string;
     cancelMs?: number;
@@ -118,6 +149,8 @@ function fakeSandboxes(
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const replies: unknown[] = [];
   const log: string[] = [];
+  // Whose login each home was given, as `home cli`.
+  const logins = new Set<string>();
   const access: object[] = [];
   // The user's skills each sandbox was created with.
   const given: object[][] = [];
@@ -132,9 +165,10 @@ function fakeSandboxes(
   }[] = [];
   const attached: { helper: string; workspace: string; name: string; content: string }[] = [];
   const sb = {
-    syncLogin: async (home: string) => {
+    syncLogin: async (home: string, cli: string) => {
       if (opts.syncMs) await delay(opts.syncMs);
       log.push(`sync ${home}`);
+      logins.add(`${home.replace(/^test-(thread-)?/, '').replace(/[0-9a-f-]{36}/, 'thread')} ${cli}`);
       volumes.add(home);
       return false;
     },
@@ -243,7 +277,8 @@ function fakeSandboxes(
       for (const name of containers) exits.get(name)?.();
       containers.clear();
     },
-    spawn: async (name: string) => {
+    spawn: async (name: string, cmd: string[]) => {
+      const codex = cmd[0] === 'codex-acp';
       const stdin = new PassThrough();
       const output = new PassThrough();
       let dead = false;
@@ -268,7 +303,10 @@ function fakeSandboxes(
         calls.push({ method, params });
         if (method === opts.hangOn) return;
         if (method === 'initialize') return say({ id, result: answer(1) });
-        if (method === 'session/new') return say({ id, result: answer(2) });
+        if (method === 'session/new') {
+          if (opts.noModels === cmd[0]) return say({ id, error: { code: -32603 } });
+          return say({ id, result: codex ? CODEX_SESSION : answer(2) });
+        }
         if (method === 'session/resume') {
           return say(
             opts.resumeFails
@@ -310,7 +348,21 @@ function fakeSandboxes(
       return { stdin, output, exited };
     },
   } as unknown as Sandboxes;
-  return { sb, opts, containers, volumes, calls, replies, log, access, given, seeds, attached, views };
+  return {
+    sb,
+    opts,
+    containers,
+    volumes,
+    calls,
+    replies,
+    log,
+    logins,
+    access,
+    given,
+    seeds,
+    attached,
+    views,
+  };
 }
 
 function setup(
@@ -318,6 +370,7 @@ function setup(
   db = openDb(mkdtempSync(join(tmpdir(), 'frencrew-threads-'))),
   signedIn = true,
   times: { idleMs?: number; stopMs?: number; uploadMs?: number } = {},
+  codex = false,
 ) {
   const sent: ServerMessage[] = [];
   const brought: object[] = [];
@@ -329,6 +382,7 @@ function setup(
     prefix: 'test',
     broadcast: (message) => sent.push(structuredClone(message)),
     claudeSignedIn: async () => signedIn,
+    codexSignedIn: async () => codex,
     skills: (projectId) => [{ name: projectId ? 'company' : 'personal', path: `/skills/${projectId}` }],
     // One repo with one branch, `main`.
     projects: {
@@ -489,7 +543,33 @@ describe('translate', () => {
     const [after] = translate(turn, { ...chunk, content: { type: 'text', text: 'Found it.' } });
     expect(after).toEqual({ item: { id: 'm1#2', kind: 'assistant', text: 'Found it.' }, first: true });
     expect(closed).toMatchObject({ item: { id: 'm1', text: 'Let me look. Now.' } });
+    // Codex sends what a command prints in pieces, apart from the tool's other fields.
+    const printed = (data: string) =>
+      translate(turn, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 't1',
+        _meta: { terminal_output_delta: { data } },
+      });
+    printed('one\n');
+    expect(printed('two\n')[0]).toMatchObject({ item: { id: 't1', output: 'one\ntwo\n' } });
     expect(translate(turn, { sessionUpdate: 'usage_update', used: 1 })).toEqual([]);
+    // Codex answers a slash command without a message id. Two turns' answers stay two items.
+    const bare = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Status.' } };
+    const ids = [newTurn(), newTurn()].map((t) => {
+      const [made] = translate(t, bare);
+      return made && 'item' in made ? made.item.id : '';
+    });
+    expect(new Set(ids).size).toBe(2);
+    // A tool the turn ends on never finished, and says so instead of spinning on.
+    translate(turn, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 't2',
+      title: 'sleep 120',
+      status: 'in_progress',
+    });
+    expect(finish(turn).map((c) => ('item' in c ? c.item : null))).toContainEqual(
+      expect.objectContaining({ id: 't2', status: 'failed' }),
+    );
     expect(
       translate(turn, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hm' } }),
     ).toEqual([]);
@@ -1419,6 +1499,79 @@ describe('threads API', () => {
     } finally {
       await server.close();
     }
+  });
+
+  it('runs a Codex conversation through its own adapter, always with full access', async () => {
+    const t = setup(fakeSandboxes(), undefined, true, {}, true);
+    const res = await t.call('POST', '', {
+      text: 'Write hi to a file',
+      harness: 'codex',
+      model: 'gpt-6-luna',
+      effort: 'high',
+      approvals: 'ask',
+    });
+    const { id } = (await res.json()) as { id: string };
+    const { thread } = await t.settled(id);
+    expect(thread).toMatchObject({ harness: 'codex', approvals: 'full', status: 'done' });
+    const sent = (method: string) => t.calls.filter((c) => c.method === method).map((c) => c.params);
+    expect(sent('initialize')[0]?.clientCapabilities).toEqual({});
+    expect(sent('session/set_config_option').map((p) => [p.configId, p.value])).toEqual([
+      ['model', 'gpt-6-luna'],
+      ['reasoning_effort', 'high'],
+    ]);
+    expect(sent('session/set_mode').map((p) => p.modeId)).toEqual(['agent-full-access']);
+    expect([...t.logins]).toEqual(['thread-home codex']);
+
+    const asked = await t.call('PATCH', `/${id}`, { approvals: 'ask' });
+    expect([asked.status, await asked.json()]).toEqual([
+      409,
+      { error: 'Codex conversations always run with Full access.' },
+    ]);
+    expect((await t.detail(id)).thread.approvals).toBe('full');
+    const terminal = await t.call('POST', `/${id}/terminal`, { cols: 100, rows: 30 });
+    expect([terminal.status, await terminal.json()]).toEqual([
+      409,
+      { error: 'The terminal is not available for Codex conversations yet.' },
+    ]);
+  });
+
+  it("offers Codex's models only while Codex is signed in", async () => {
+    const both = setup(fakeSandboxes(), undefined, true, {}, true);
+    const options = await (await both.call('GET', '/options')).json();
+    expect(options.models).toHaveLength(3);
+    // Each sandbox gets the login of its own CLI and no other.
+    expect([...both.logins].sort()).toEqual(['options-claude-home claude', 'options-codex-home codex']);
+    expect(options.codex).toEqual({
+      models: [
+        { value: 'gpt-6-luna', name: '6 Luna', efforts: ['low', 'high'] },
+        { value: 'gpt-6-mini', name: '6 Mini', efforts: ['low'] },
+      ],
+      efforts: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    });
+    expect([...both.containers, ...both.volumes]).toEqual([]);
+
+    const claudeOnly = setup();
+    expect((await (await claudeOnly.call('GET', '/options')).json()).codex).toBeUndefined();
+    const res = await claudeOnly.call('POST', '', { text: 'hi', harness: 'codex', model: 'gpt-6-luna' });
+    expect([res.status, await res.json()]).toEqual([409, { error: 'Sign in to Codex in Settings first.' }]);
+    expect((await claudeOnly.call('POST', '', { text: 'hi', harness: 'other', model: 'x' })).status).toBe(
+      400,
+    );
+
+    // Codex alone is enough to start a conversation.
+    const codexOnly = setup(fakeSandboxes(), undefined, false, {}, true);
+    const alone = await (await codexOnly.call('GET', '/options')).json();
+    expect([alone.models, alone.codex.models.length]).toEqual([[], 2]);
+
+    // One CLI failing to list its models leaves the other's to pick from.
+    const broken = setup(fakeSandboxes({ noModels: 'claude-agent-acp' }), undefined, true, {}, true);
+    const left = await (await broken.call('GET', '/options')).json();
+    expect([left.models, left.codex.models.length]).toEqual([[], 2]);
+    const none = setup(fakeSandboxes({ noModels: 'claude-agent-acp' }));
+    expect((await none.call('GET', '/options')).status).toBe(500);
   });
 
   it('refuses bad input, unknown threads and a signed-out Claude', async () => {
