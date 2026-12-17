@@ -87,8 +87,8 @@ export function AutomationsPage() {
         )}
       </div>
       <p className="mb-4 text-sm text-muted-foreground">
-        A message that is sent on its own, on the days and at the time you pick. Each run is a new
-        conversation. frencrew has to be running at that time: a run that was missed is skipped.
+        A message sent on a schedule. Each run is a new conversation, and it is skipped if frencrew is not
+        running then.
       </p>
       {editing && (
         <AutomationForm
