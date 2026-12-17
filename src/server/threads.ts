@@ -52,7 +52,7 @@ type Harness = keyof typeof HARNESS;
 const CODEX_MODE = 'agent-full-access';
 const SESSION = { cwd: '/workspace', mcpServers: [] };
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const VALUE = /^[\w.[\]-]{1,64}$/;
+export const VALUE = /^[\w.[\]-]{1,64}$/;
 const MAX_MESSAGE = 100_000;
 const signInFirst = (harness: Harness) => `Sign in to ${HARNESS[harness].name} in Settings first.`;
 const MAX_SANDBOXES = 3;
@@ -214,6 +214,7 @@ export function createThreads({
     network: row.network,
     projectId: row.projectId,
     branch: row.branch,
+    automationId: row.automationId,
     unread: row.unread,
     waiting: waiting.has(row.id),
     terminal: terminals.has(row.id),
@@ -269,7 +270,8 @@ export function createThreads({
     if (gone(threadId)) return;
     for (const change of changes) {
       if ('title' in change) {
-        update(threadId, { title: change.title });
+        // An automation's run keeps the automation's name.
+        if (!find(threadId)?.automationId) update(threadId, { title: change.title });
         continue;
       }
       const { item, delta } = change;
@@ -794,6 +796,9 @@ export function createThreads({
     projectId?: unknown;
     branch?: unknown;
     harness?: unknown;
+    // Set by an automation for its runs.
+    automationId?: string;
+    title?: string;
   }): Promise<Thread> {
     const text = message(input.text);
     const { model, effort, files: access = 'read_write', network = 'open', harness = 'claude' } = input;
@@ -826,7 +831,8 @@ export function createThreads({
         space: projectId === null ? 'assistant' : 'projects',
         projectId: projectId as string | null,
         branch: projectId === null ? null : (branch as string),
-        title: text.trim().split('\n', 1)[0]?.slice(0, 60) ?? 'New thread',
+        automationId: input.automationId,
+        title: input.title ?? text.trim().split('\n', 1)[0]?.slice(0, 60) ?? 'New thread',
         model,
         effort: effort && effort !== 'default' ? effort : null,
         harness,
@@ -1226,7 +1232,11 @@ export function threadRoutes(t: Threads) {
     })
     .get('/options', async (c) => c.json(await t.options()))
     .get('/', (c) => c.json(t.list()))
-    .post('/', async (c) => c.json(await t.create(await c.req.json().catch(() => ({}))), 201))
+    .post('/', async (c) => {
+      // Only an automation names its run and ties it to itself.
+      const { automationId: _a, title: _t, ...input } = await c.req.json().catch(() => ({}));
+      return c.json(await t.create(input), 201);
+    })
     .post('/uploads', async (c) => c.json(await t.upload(c.req.query('name'), c.req.raw.body), 201))
     .get('/:id', (c) => c.json(t.get(c.req.param('id'))))
     .post('/:id/messages', async (c) => {

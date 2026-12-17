@@ -1,4 +1,4 @@
-import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 const createdAt = () =>
   integer('created_at', { mode: 'timestamp_ms' })
@@ -19,6 +19,22 @@ export const automations = sqliteTable('automations', {
   space: text('space', { enum: ['projects', 'assistant'] }).notNull(),
   projectId: text('project_id').references(() => projects.id),
   model: text('model').notNull(),
+  // What each run's thread starts with. An automation never asks first: nobody is there to answer.
+  harness: text('harness', { enum: ['claude', 'codex'] })
+    .notNull()
+    .default('claude'),
+  effort: text('effort'),
+  approvals: text('approvals', { enum: ['auto', 'full'] })
+    .notNull()
+    .default('auto'),
+  files: text('files', { enum: ['read_only', 'read_write'] })
+    .notNull()
+    .default('read_write'),
+  network: text('network', { enum: ['open', 'offline'] })
+    .notNull()
+    .default('open'),
+  // The project branch each run clones. Null outside Projects.
+  branch: text('branch'),
   // Days of the week as numbers, 0 = Sunday, e.g. "1,2,3,4,5".
   days: text('days').notNull(),
   // Local time on the host, "HH:MM".
@@ -26,6 +42,23 @@ export const automations = sqliteTable('automations', {
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
   createdAt: createdAt(),
 });
+
+// One row per run, written before its thread is started. A row with no `error` counts toward the
+// day's cap, whatever became of its thread or its automation since.
+export const automationRuns = sqliteTable(
+  'automation_runs',
+  {
+    id: text('id').primaryKey(),
+    automationId: text('automation_id').references(() => automations.id, { onDelete: 'set null' }),
+    // The local date and time it was due, "YYYY-MM-DD HH:MM". Null for Run now.
+    due: text('due'),
+    threadId: text('thread_id').references(() => threads.id, { onDelete: 'set null' }),
+    // Why no thread was started.
+    error: text('error'),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('automation_runs_due').on(t.automationId, t.due)],
+);
 
 export const threads = sqliteTable('threads', {
   id: text('id').primaryKey(),

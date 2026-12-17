@@ -29,7 +29,6 @@ export const SECTIONS: Section[] = [
     path: '/automations',
     label: 'Automations',
     icon: Clock,
-    empty: { title: 'No automations yet', text: 'Schedule a prompt to run on given days and times.' },
   },
   {
     path: '/settings',

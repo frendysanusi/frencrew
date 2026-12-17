@@ -23,7 +23,7 @@ import type {
 } from '../shared/types.ts';
 import { ApiError, api, upload, useStore } from './client.ts';
 import { DiffPanel } from './diff.tsx';
-import { primary as filled, secondary as outlined, SIGN_IN, SignInDialog } from './signin.tsx';
+import { SIGN_IN, SignInCard, SignInDialog } from './signin.tsx';
 
 // Loaded when a terminal is first opened: it brings the terminal emulator with it.
 const TerminalView = lazy(() => import('./terminal.tsx'));
@@ -166,9 +166,11 @@ function Composer(props: {
 export const WHO = { claude: 'Claude', codex: 'Codex' };
 
 // `locked`: a Codex conversation, which has full access and nothing else.
+// `unattended`: an automation's run, where nobody is there to be asked.
 function AccessPicker(props: {
   value: Thread['approvals'];
   locked?: boolean;
+  unattended?: boolean;
   onChange: (value: Thread['approvals']) => unknown;
 }) {
   const [error, setError] = useState('');
@@ -201,11 +203,141 @@ function AccessPicker(props: {
           }
         }}
       >
-        <option value="ask">Ask first</option>
+        {!props.unattended && <option value="ask">Ask first</option>}
         <option value="auto">Auto</option>
         <option value="full">Full access</option>
       </select>
       {error && <span className="text-sm text-red-600">{error}</span>}
+    </>
+  );
+}
+
+// The models to pick from, read from the CLIs that are signed in. `signedOut`: none is.
+export function useThreadOptions() {
+  const [options, setOptions] = useState<ThreadOptions | null>(null);
+  const [error, setError] = useState('');
+  const [signedOut, setSignedOut] = useState(false);
+  const reload = useCallback(() => {
+    api<ThreadOptions>('GET', '/api/threads/options').then(
+      (found) => {
+        setOptions(found);
+        setSignedOut(false);
+        setError('');
+      },
+      (e: Error) => (e instanceof ApiError && e.status === 409 ? setSignedOut(true) : setError(e.message)),
+    );
+  }, []);
+  useEffect(reload, [reload]);
+  return { options, error, signedOut, reload };
+}
+
+// What a conversation starts with, as picked. `model` names its CLI too: `codex:gpt-…` or `claude:…`.
+export type Picked = {
+  model: string;
+  effort: string;
+  approvals: Thread['approvals'];
+  files: Thread['files'];
+  network: Thread['network'];
+};
+export const PICKED: Picked = {
+  model: '',
+  effort: '',
+  approvals: 'ask',
+  files: 'read_write',
+  network: 'open',
+};
+
+// What the picks come to with the models the CLIs offer now. Nothing picked is the first model.
+export function settle(options: ThreadOptions | null, picked: Picked) {
+  const key =
+    picked.model ||
+    (options?.models[0] ? `claude:${options.models[0].value}` : `codex:${options?.codex?.models[0]?.value}`);
+  const harness = options && key.startsWith('codex:') ? 'codex' : 'claude';
+  const cli = harness === 'codex' ? options?.codex : options;
+  const model = key.slice(harness.length + 1);
+  // Some models take fewer reasoning levels than their CLI lists.
+  const takes = cli?.models.find((m) => m.value === model)?.efforts;
+  const efforts = (cli?.efforts ?? []).filter((e) => !takes || takes.includes(e.value));
+  const effort = efforts.some((e) => e.value === picked.effort) ? picked.effort : '';
+  return { key, harness, model, efforts, effort } as const;
+}
+
+// The pickers for a model and its settings: where a conversation starts, and in an automation.
+export function SettingsPickers(props: {
+  options: ThreadOptions;
+  value: Picked;
+  unattended?: boolean;
+  onChange: (value: Picked) => void;
+}) {
+  const { options, value } = props;
+  const { key, harness, model, efforts, effort } = settle(options, value);
+  const set = (change: Partial<Picked>) => props.onChange({ ...value, ...change });
+  const groups = [
+    ['claude', 'Claude', options.models],
+    ['codex', 'Codex (OpenAI)', options.codex?.models ?? []],
+  ] as const;
+  const listed = groups.some(([cli, , models]) => cli === harness && models.some((m) => m.value === model));
+  return (
+    <>
+      <select
+        aria-label="Model"
+        className={field}
+        value={key}
+        onChange={(e) => set({ model: e.target.value })}
+      >
+        {!listed && <option value={key}>{model} (not offered now)</option>}
+        {groups.map(
+          ([cli, label, models]) =>
+            models.length > 0 && (
+              <optgroup key={cli} label={label}>
+                {models.map((m) => (
+                  <option key={m.value} value={`${cli}:${m.value}`} title={m.description}>
+                    {m.name}
+                  </option>
+                ))}
+              </optgroup>
+            ),
+        )}
+      </select>
+      <select
+        aria-label="Reasoning level"
+        className={field}
+        value={effort}
+        onChange={(e) => set({ effort: e.target.value })}
+      >
+        {!efforts.some((e) => e.value === 'default') && <option value="">Default reasoning</option>}
+        {efforts.map((e) => (
+          <option key={e.value} value={e.value === 'default' ? '' : e.value}>
+            {e.value === 'default' ? 'Default reasoning' : `Reasoning: ${e.name}`}
+          </option>
+        ))}
+      </select>
+      <AccessPicker
+        value={value.approvals}
+        locked={harness === 'codex'}
+        unattended={props.unattended}
+        onChange={(approvals) => set({ approvals })}
+      />
+      <select
+        aria-label="Files"
+        title="Read-only: nothing in the workspace can be changed. Set once, when the conversation starts."
+        className={field}
+        value={value.files}
+        onChange={(e) => set({ files: e.target.value as Thread['files'] })}
+      >
+        <option value="read_write">Files: read-write</option>
+        <option value="read_only">Files: read-only</option>
+      </select>
+      <select
+        aria-label="Network"
+        title="Offline: the sandbox reaches the servers of Claude and Codex and nothing else. Set once, when the conversation starts."
+        className={field}
+        value={value.network}
+        onChange={(e) => set({ network: e.target.value as Thread['network'] })}
+      >
+        <option value="open">Network: open</option>
+        <option value="offline">Network: offline</option>
+      </select>
     </>
   );
 }
@@ -227,29 +359,11 @@ export function NewThread({ project }: { project?: Project }) {
   const navigate = useNavigate();
   const [branches, setBranches] = useState<Branches | null>(null);
   const [branch, setBranch] = useState('');
-  const [options, setOptions] = useState<ThreadOptions | null>(null);
-  const [error, setError] = useState('');
-  // No CLI is signed in yet, so there is no model to pick.
-  const [signedOut, setSignedOut] = useState(false);
+  const { options, error, signedOut, reload: loadOptions } = useThreadOptions();
   const [signingIn, setSigningIn] = useState<Cli | null>(null);
   const [branchError, setBranchError] = useState('');
-  const [model, setModel] = useState('');
-  const [effort, setEffort] = useState('');
-  const [approvals, setApprovals] = useState<Thread['approvals']>('ask');
-  const [files, setFiles] = useState<Thread['files']>('read_write');
-  const [network, setNetwork] = useState<Thread['network']>('open');
+  const [picked, setPicked] = useState(PICKED);
 
-  const loadOptions = useCallback(() => {
-    api<ThreadOptions>('GET', '/api/threads/options').then(
-      (found) => {
-        setOptions(found);
-        setSignedOut(false);
-        setError('');
-      },
-      (e: Error) => (e instanceof ApiError && e.status === 409 ? setSignedOut(true) : setError(e.message)),
-    );
-  }, []);
-  useEffect(loadOptions, [loadOptions]);
   // Keyed by the id: the project object is replaced whenever the list is read again.
   const projectId = project?.id;
   useEffect(() => {
@@ -264,28 +378,19 @@ export function NewThread({ project }: { project?: Project }) {
   }, [projectId]);
   const empty = branches?.branches.length === 0;
 
-  // A model is picked together with the CLI that runs it: `codex:gpt-…` or `claude:…`.
-  const picked =
-    model ||
-    (options?.models[0] ? `claude:${options.models[0].value}` : `codex:${options?.codex?.models[0]?.value}`);
-  const harness = options && picked.startsWith('codex:') ? 'codex' : 'claude';
+  const { harness, model, effort } = settle(options, picked);
   const who = WHO[harness];
-  const cli = harness === 'codex' ? options?.codex : options;
-  // Some models take fewer reasoning levels than their CLI lists.
-  const takes = cli?.models.find((m) => m.value === picked.slice(harness.length + 1))?.efforts;
-  const efforts = (cli?.efforts ?? []).filter((e) => !takes || takes.includes(e.value));
-  const level = efforts.some((e) => e.value === effort) ? effort : '';
 
   const start = async (text: string, attachments: string[]) => {
     const thread = await api<Thread>('POST', '/api/threads', {
       text,
       attachments,
       harness,
-      model: picked.slice(harness.length + 1),
-      effort: level || null,
-      approvals,
-      files,
-      network,
+      model,
+      effort: effort || null,
+      approvals: picked.approvals,
+      files: picked.files,
+      network: picked.network,
       ...(project && { projectId: project.id, branch }),
     });
     await navigate(threadLink(thread));
@@ -322,23 +427,7 @@ export function NewThread({ project }: { project?: Project }) {
           </Link>
         </p>
       )}
-      {signedOut && (
-        <div className="rounded-md border border-border p-4">
-          <div className="text-sm font-medium">Sign in to start</div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            frencrew uses your own Claude or ChatGPT account. Sign in to one of them, or both. Each signs in
-            inside a sandbox, and frencrew never sees your login.
-          </p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button type="button" className={filled} onClick={() => setSigningIn('claude')}>
-              Sign in to Claude
-            </button>
-            <button type="button" className={outlined} onClick={() => setSigningIn('codex')}>
-              Sign in to Codex
-            </button>
-          </div>
-        </div>
-      )}
+      {signedOut && <SignInCard onClose={loadOptions} />}
       {signingIn && (
         <SignInDialog
           cli={signingIn}
@@ -372,66 +461,7 @@ export function NewThread({ project }: { project?: Project }) {
                 ))}
               </select>
             )}
-            <select
-              aria-label="Model"
-              className={field}
-              value={picked}
-              onChange={(e) => {
-                setModel(e.target.value);
-              }}
-            >
-              {(
-                [
-                  ['claude', 'Claude', options.models],
-                  ['codex', 'Codex (OpenAI)', options.codex?.models ?? []],
-                ] as const
-              ).map(
-                ([cli, label, models]) =>
-                  models.length > 0 && (
-                    <optgroup key={cli} label={label}>
-                      {models.map((m) => (
-                        <option key={m.value} value={`${cli}:${m.value}`} title={m.description}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ),
-              )}
-            </select>
-            <select
-              aria-label="Reasoning level"
-              className={field}
-              value={level}
-              onChange={(e) => setEffort(e.target.value)}
-            >
-              {!efforts.some((e) => e.value === 'default') && <option value="">Default reasoning</option>}
-              {efforts.map((e) => (
-                <option key={e.value} value={e.value === 'default' ? '' : e.value}>
-                  {e.value === 'default' ? 'Default reasoning' : `Reasoning: ${e.name}`}
-                </option>
-              ))}
-            </select>
-            <AccessPicker value={approvals} locked={harness === 'codex'} onChange={setApprovals} />
-            <select
-              aria-label="Files"
-              title="Read-only: nothing in the workspace can be changed. Set once, when the conversation starts."
-              className={field}
-              value={files}
-              onChange={(e) => setFiles(e.target.value as Thread['files'])}
-            >
-              <option value="read_write">Files: read-write</option>
-              <option value="read_only">Files: read-only</option>
-            </select>
-            <select
-              aria-label="Network"
-              title="Offline: the sandbox reaches the servers of Claude and Codex and nothing else. Set once, when the conversation starts."
-              className={field}
-              value={network}
-              onChange={(e) => setNetwork(e.target.value as Thread['network'])}
-            >
-              <option value="open">Network: open</option>
-              <option value="offline">Network: offline</option>
-            </select>
+            <SettingsPickers options={options} value={picked} onChange={setPicked} />
             {(['claude', 'codex'] as const).map(
               (other) =>
                 (other === 'claude' ? options.models.length === 0 : !options.codex) && (

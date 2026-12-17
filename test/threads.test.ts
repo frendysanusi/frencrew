@@ -11,7 +11,7 @@ import { COOKIE } from '../src/server/auth.ts';
 import { openDb } from '../src/server/db.ts';
 import { ProjectError } from '../src/server/projects.ts';
 import type { Sandboxes } from '../src/server/sandbox.ts';
-import { projects } from '../src/server/schema.ts';
+import { automations, projects } from '../src/server/schema.ts';
 import { createApp, startServer } from '../src/server/server.ts';
 import { createThreads, fileName, terminalSize } from '../src/server/threads.ts';
 import { finish, newTurn, translate } from '../src/server/translate.ts';
@@ -625,6 +625,38 @@ describe('threads API', () => {
     expect(everything).not.toContain('person@example.com');
     expect(everything).not.toContain('Example Org');
     expect(everything).not.toContain('toolResponse');
+  });
+
+  it("keeps an automation's name on its run, and lets no request claim to be one", async () => {
+    const t = setup();
+    t.db.db
+      .insert(automations)
+      .values({
+        id: 'daily',
+        name: 'Daily',
+        message: 'm',
+        space: 'assistant',
+        model: 'haiku',
+        days: '1',
+        time: '09:00',
+      })
+      .run();
+    const made = await t.threads.create({
+      text: 'Write hi to a file',
+      model: 'haiku',
+      approvals: 'full',
+      automationId: 'daily',
+      title: 'Daily',
+    });
+    expect((await t.settled(made.id)).thread).toMatchObject({ title: 'Daily', automationId: 'daily' });
+
+    const res = await t.call('POST', '', {
+      text: 'hi',
+      model: 'haiku',
+      automationId: 'daily',
+      title: 'Mine',
+    });
+    expect(await res.json()).toMatchObject({ title: 'hi', automationId: null });
   });
 
   it('queues a message sent while Claude works, and runs it after the turn', async () => {

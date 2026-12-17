@@ -11,7 +11,7 @@ import { Hono } from 'hono';
 import type { Branches, Project } from '../shared/types.ts';
 import * as schema from './schema.ts';
 
-const { projects, threads } = schema;
+const { automations, projects, threads } = schema;
 const run = promisify(execFile);
 
 export class ProjectError extends Error {
@@ -113,6 +113,9 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
     need(id);
     if (db.select().from(threads).where(eq(threads.projectId, id)).get()) {
       throw new ProjectError(409, "Delete this project's conversations first.");
+    }
+    if (db.select().from(automations).where(eq(automations.projectId, id)).get()) {
+      throw new ProjectError(409, "Delete this project's automations first.");
     }
     db.delete(projects).where(eq(projects.id, id)).run();
   }
