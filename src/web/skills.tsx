@@ -1,10 +1,32 @@
-import { FolderPlus, Trash2 } from 'lucide-react';
+import { ExternalLink, Folder, GitBranch, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { Skill, SkillFolder, SkillScope } from '../shared/types.ts';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 
 const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
+// What the one box takes, each with an example. `fits`: what was typed is of this kind.
+const FROM = [
+  {
+    icon: Folder,
+    label: 'Local folder',
+    example: '/home/you/skills',
+    fits: (text: string) => text.startsWith('/'),
+  },
+  {
+    icon: GitBranch,
+    label: 'GitHub repo',
+    example: 'owner/repo or https://github.com/owner/repo',
+    fits: (text: string) => !/\s/.test(text) && !text.startsWith('/') && text.includes('/'),
+  },
+  {
+    icon: Terminal,
+    label: 'skills.sh line',
+    example: 'npx skills add owner/repo --skill name',
+    fits: (text: string) => /(^|\s)skills(@\S+)?\s+(add|a)(\s|$)/.test(text),
+  },
+];
+
 const WHERE: Record<SkillScope, string> = { all: 'Everywhere', projects: 'Chosen projects', off: 'Off' };
 
 // One skill and where it applies. Picking projects saves on every tick.
@@ -83,16 +105,19 @@ function SkillRow(props: {
   );
 }
 
-// The user's own skills: folders of them on this computer, and where each skill applies.
+// The user's own skills: folders of them on this computer or downloaded from GitHub, and where
+// each skill applies.
 export function SkillsSection() {
   const [folders, setFolders] = useState<SkillFolder[] | null>(null);
   const [path, setPath] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  // What is being saved: 'add', the id of the repo being updated, or another change.
+  const [doing, setDoing] = useState('');
+  const busy = doing !== '';
   const loadProjects = useStore((state) => state.loadProjects);
 
-  const run = useCallback(async (work: () => Promise<unknown>) => {
-    setBusy(true);
+  const run = useCallback(async (work: () => Promise<unknown>, what = 'change') => {
+    setDoing(what);
     try {
       await work();
       setFolders(await api<SkillFolder[]>('GET', '/api/skills'));
@@ -100,7 +125,7 @@ export function SkillsSection() {
     } catch (e) {
       setError((e as Error).message);
     }
-    setBusy(false);
+    setDoing('');
   }, []);
   useEffect(() => {
     void run(loadProjects);
@@ -111,22 +136,20 @@ export function SkillsSection() {
     void run(async () => {
       await api('POST', '/api/skills', { path });
       setPath('');
-    });
+    }, 'add');
   };
   return (
     <section aria-label="Skills" className="mt-10">
       <h2 className="mt-10 mb-1 font-medium">Skills</h2>
       <p className="mb-4 text-sm text-muted-foreground">
-        Your own skills, from folders on this computer. Choose where each one applies: a skill for work can
-        stay out of your personal projects. A change takes effect the next time a conversation's sandbox
-        starts. Conversations get them read-only.
+        Add your own skills and choose where each one applies. Changes apply the next time a sandbox starts.
       </p>
-      <form onSubmit={add} className="mb-4 flex gap-2">
+      <form onSubmit={add} className="mb-1.5 flex gap-2">
         <input
           value={path}
           onChange={(event) => setPath(event.target.value)}
-          placeholder="/home/you/skills"
-          aria-label="Folder of skills"
+          placeholder="Folder path, GitHub repo or npx skills add line"
+          aria-label="Skills to add"
           spellCheck={false}
           className={`${field} min-w-0 flex-1 font-mono`}
         />
@@ -135,27 +158,53 @@ export function SkillsSection() {
           disabled={busy || !path.trim()}
           className="flex shrink-0 items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <FolderPlus size={14} aria-hidden />
-          Add folder
+          <Plus size={14} aria-hidden />
+          {doing === 'add' ? 'Adding…' : 'Add'}
         </button>
       </form>
+      <ul className="mb-4 flex flex-col gap-1 text-xs text-muted-foreground">
+        {FROM.map(({ icon: Icon, label, example, fits }) => (
+          <li
+            key={label}
+            className={`flex items-center gap-1.5 ${fits(path.trim()) ? 'font-medium text-primary' : ''}`}
+          >
+            <Icon size={12} aria-hidden />
+            <span className="w-24 shrink-0">{label}</span>
+            <code className="font-mono opacity-80">{example}</code>
+          </li>
+        ))}
+      </ul>
       {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
       {folders?.length === 0 && (
         <p className="text-sm text-muted-foreground">
-          No folders yet. A skill is a folder with a <code className="font-mono text-xs">SKILL.md</code> file
+          No skills yet. A skill is a folder with a <code className="font-mono text-xs">SKILL.md</code> file
           in it.
         </p>
       )}
       {folders?.map((folder) => (
         <div key={folder.id} className="mb-4 overflow-hidden rounded-xl border bg-card/80 shadow-xs">
           <div className="flex items-center gap-3 border-b bg-muted/60 px-4 py-2">
-            <span className="min-w-0 flex-1 truncate font-mono text-xs" title={folder.path}>
-              {folder.path}
-            </span>
+            {folder.source ? (
+              <a
+                href={`https://github.com/${folder.source.replace('@', '/tree/')}`}
+                target="_blank"
+                rel="noreferrer"
+                title={`From GitHub, downloaded to ${folder.path}`}
+                className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-xs hover:underline"
+              >
+                <span className="truncate">{folder.source}</span>
+                <ExternalLink size={12} aria-hidden className="shrink-0" />
+              </a>
+            ) : (
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={folder.path}>
+                {folder.path}
+              </span>
+            )}
             <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
               New skills start
               <select
                 value={folder.scope}
+                disabled={busy}
                 onChange={(event) =>
                   run(() => api('PATCH', `/api/skills/${folder.id}`, { scope: event.target.value }))
                 }
@@ -165,20 +214,35 @@ export function SkillsSection() {
                 <option value="off">Off</option>
               </select>
             </label>
+            {folder.source && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => run(() => api('POST', `/api/skills/${folder.id}/update`), folder.id)}
+                title="Download the newest version"
+                className="flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs hover:bg-background disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw size={12} aria-hidden className={doing === folder.id ? 'animate-spin' : ''} />
+                {doing === folder.id ? 'Updating…' : 'Update'}
+              </button>
+            )}
             <button
               type="button"
+              disabled={busy}
               onClick={async () => {
                 const sure = await confirmAction({
-                  title: 'Remove this skill folder?',
-                  text: `${folder.path} is removed from frencrew. The folder itself is not touched.`,
+                  title: folder.source ? 'Remove this skill repo?' : 'Remove this skill folder?',
+                  text: folder.source
+                    ? `${folder.source} is removed from frencrew, with the copy it downloaded. The repo on GitHub is not touched.`
+                    : `${folder.path} is removed from frencrew. The folder itself is not touched.`,
                   action: 'Remove',
                   destructive: true,
                 });
                 if (sure) void run(() => api('DELETE', `/api/skills/${folder.id}`));
               }}
-              aria-label={`Remove ${folder.path}`}
+              aria-label={`Remove ${folder.source ?? folder.path}`}
               title="Remove from frencrew"
-              className="shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-background hover:text-foreground"
+              className="shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-background hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Trash2 size={14} />
             </button>

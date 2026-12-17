@@ -129,10 +129,12 @@ export type Skill = {
   error?: string;
 };
 
-// A folder of skills on this computer. `error`: why it cannot be read.
+// A folder of skills on this computer. `source`: the GitHub repo it was downloaded from, as
+// `owner/repo` or `owner/repo@ref`. `error`: why it cannot be read.
 export type SkillFolder = {
   id: string;
   path: string;
+  source?: string;
   scope: 'all' | 'off';
   skills: Skill[];
   error?: string;

@@ -54,7 +54,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
   // The WebSocket server exists only once the HTTP server listens.
   let broadcast: (message: ServerMessage) => void = () => {};
   const projects = createProjects(db);
-  const skills = createSkills(db, SKILLS_DIR);
+  const skills = createSkills(db, SKILLS_DIR, join(home, 'skills'));
   const threads = createThreads({
     db,
     projects,
