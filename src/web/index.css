@@ -1,34 +1,112 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource-variable/figtree";
 @source "../../node_modules/streamdown/dist/*.js";
 
-/* Light by default; dark follows the system setting. */
-@theme {
-  --color-background: #ffffff;
-  --color-foreground: #1b1f24;
-  --color-muted: #f4f5f7;
-  --color-muted-foreground: #5b6470;
-  --color-border: #e1e4e8;
-  --color-accent: #2f6fde;
-  /* Names the Markdown renderer's own classes expect. */
-  --color-sidebar: var(--color-muted);
-  --color-primary: var(--color-accent);
-  --color-primary-foreground: #ffffff;
+/* The theme is the `data-theme` on <html>, which theme.ts sets from the choice in Settings. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  color-scheme: light;
+  --radius: 0.75rem;
+  --background: #f6f9fe;
+  --foreground: #0f1b33;
+  --card: #ffffff;
+  --card-foreground: #0f1b33;
+  --popover: #ffffff;
+  --popover-foreground: #0f1b33;
+  --primary: #1f5fe0;
+  --primary-foreground: #ffffff;
+  --secondary: #e6edf9;
+  --secondary-foreground: #0f1b33;
+  --muted: #edf2fb;
+  --muted-foreground: #55637f;
+  --accent: #e3ecfb;
+  --accent-foreground: #0f1b33;
+  --destructive: #c62a3a;
+  --border: #dbe3f1;
+  --input: #c7d2e6;
+  --ring: #6b9cf5;
+  /* The second colour of the brand, for highlights next to the primary. */
+  --brand: #6a5ae0;
+  --sky: url("./assets/sky-light.svg");
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-background: #0f1216;
-    --color-foreground: #e6e9ed;
-    --color-muted: #171b21;
-    --color-muted-foreground: #9aa4af;
-    --color-border: #2a313a;
-    --color-accent: #6ea0ff;
+[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #0d1220;
+  --foreground: #e6ecf8;
+  --card: #131a2c;
+  --card-foreground: #e6ecf8;
+  --popover: #161e33;
+  --popover-foreground: #e6ecf8;
+  --primary: #5b9dff;
+  --primary-foreground: #06142e;
+  --secondary: #1b2540;
+  --secondary-foreground: #e6ecf8;
+  --muted: #111829;
+  --muted-foreground: #93a1bd;
+  --accent: #1d2946;
+  --accent-foreground: #e6ecf8;
+  --destructive: #ff7b86;
+  --border: #232d47;
+  --input: #2f3b5c;
+  --ring: #5b9dff;
+  --brand: #9c8cff;
+  --sky: url("./assets/sky-dark.svg");
+}
+
+@theme inline {
+  --font-sans: "Figtree Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  /* A name the Markdown renderer's own classes expect. */
+  --color-sidebar: var(--muted);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+    /* The backdrop of the whole app: a sky with clouds, by day in the light theme and by night in the dark one. */
+    background-image: var(--sky);
+    background-size: cover;
+    background-position: top center;
+    background-attachment: fixed;
   }
 }
 
-body {
-  @apply bg-background text-foreground antialiased;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+/* The brand's two colours as one sweep, for marks and highlights. Text on it is not readable enough. */
+@utility bg-brand-gradient {
+  background-image: linear-gradient(135deg, var(--primary), var(--brand));
+}
+@utility text-brand-gradient {
+  background-image: linear-gradient(120deg, var(--primary), var(--brand));
+  background-clip: text;
+  color: transparent;
 }
 
 /* Wrapped lines of a list item line up with its text, not its bullet. */

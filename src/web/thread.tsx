@@ -22,6 +22,7 @@ import type {
   TimelineItem,
 } from '../shared/types.ts';
 import { ApiError, api, upload, useStore } from './client.ts';
+import { confirmAction } from './confirm.tsx';
 import { DiffPanel } from './diff.tsx';
 import { SIGN_IN, SignInCard, SignInDialog } from './signin.tsx';
 
@@ -86,7 +87,7 @@ function Composer(props: {
   return (
     <form
       onSubmit={send}
-      className="rounded-lg border border-border bg-background p-2 focus-within:border-accent"
+      className="rounded-lg border border-border bg-background p-2 focus-within:border-primary"
     >
       <textarea
         value={text}
@@ -146,14 +147,14 @@ function Composer(props: {
         </button>
         {props.children}
         {error ? (
-          <span className="text-sm text-red-600">{error}</span>
+          <span className="text-sm text-destructive">{error}</span>
         ) : (
           <span className="text-xs text-muted-foreground">Enter to send, Shift+Enter for a new line</span>
         )}
         <button
           type="submit"
           disabled={blocked}
-          className="ml-auto rounded-md bg-accent px-3 py-1.5 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
+          className="ml-auto rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
         >
           {props.sendLabel ?? 'Send'}
         </button>
@@ -207,7 +208,7 @@ function AccessPicker(props: {
         <option value="auto">Auto</option>
         <option value="full">Full access</option>
       </select>
-      {error && <span className="text-sm text-red-600">{error}</span>}
+      {error && <span className="text-sm text-destructive">{error}</span>}
     </>
   );
 }
@@ -413,14 +414,14 @@ export function NewThread({ project }: { project?: Project }) {
           ? 'Codex cannot ask before it acts there, so it always has full access inside the sandbox.'
           : 'With Ask first, it asks before it changes or runs anything.'}
       </p>
-      {branchError && <p className="text-sm text-red-600">{branchError}</p>}
+      {branchError && <p className="text-sm text-destructive">{branchError}</p>}
       {empty && (
-        <p className="text-sm text-red-600">
+        <p className="text-sm text-destructive">
           This repo has no branch with a commit yet. Commit something first.
         </p>
       )}
       {error && (
-        <p className="text-sm text-red-600">
+        <p className="text-sm text-destructive">
           {error}{' '}
           <Link to="/settings" className="underline">
             Open Settings
@@ -468,7 +469,7 @@ export function NewThread({ project }: { project?: Project }) {
                   <button
                     key={other}
                     type="button"
-                    className="cursor-pointer text-sm text-accent underline"
+                    className="cursor-pointer text-sm text-primary underline"
                     onClick={() => setSigningIn(other)}
                   >
                     Sign in to {SIGN_IN[other].label} for its models
@@ -504,7 +505,7 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
             running
               ? 'animate-spin text-muted-foreground'
               : item.status === 'failed'
-                ? 'text-red-600'
+                ? 'text-destructive'
                 : 'text-muted-foreground'
           }
         />
@@ -529,7 +530,7 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
 }
 
 const button = 'rounded-md border border-border px-3 py-1 text-sm hover:bg-muted disabled:opacity-50';
-const primary = 'rounded-md bg-accent px-3 py-1 text-sm text-white disabled:opacity-50';
+const primary = 'rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground disabled:opacity-50';
 
 // A card Claude waits on: leave to act, or questions. Once answered it is one quiet line.
 function RequestCard({
@@ -595,7 +596,7 @@ function RequestCard({
               {label(o)}
             </button>
           ))}
-          {error && <span className="text-red-600">{error}</span>}
+          {error && <span className="text-destructive">{error}</span>}
         </div>
         {plain && always && (
           <p className="mt-2 text-xs text-muted-foreground">
@@ -659,7 +660,7 @@ function RequestCard({
         <button type="button" disabled={sending} onClick={() => send({})} className={button}>
           Skip
         </button>
-        {error && <span className="text-red-600">{error}</span>}
+        {error && <span className="text-destructive">{error}</span>}
       </div>
     </form>
   );
@@ -700,7 +701,7 @@ function Item({ item, threadId }: { item: TimelineItem; threadId: string }) {
       return <ToolCard item={item} />;
     case 'notice':
       return (
-        <p className={`text-sm ${item.error ? 'text-red-600' : 'text-muted-foreground'}`}>{item.text}</p>
+        <p className={`text-sm ${item.error ? 'text-destructive' : 'text-muted-foreground'}`}>{item.text}</p>
       );
   }
 }
@@ -741,7 +742,15 @@ export function ThreadPage() {
   // The view follows the thread: the terminal is open for every browser, or for none.
   const show = async (view: 'chat' | 'terminal') => {
     if ((view === 'terminal') === terminal || switching) return;
-    if (view === 'chat' && !confirm('Close the terminal? If Claude is working there, it is stopped.')) return;
+    if (
+      view === 'chat' &&
+      !(await confirmAction({
+        title: 'Close the terminal?',
+        text: 'If Claude is working there, it is stopped.',
+        action: 'Close terminal',
+      }))
+    )
+      return;
     setSwitching(true);
     setSwitchError('');
     try {
@@ -779,9 +788,15 @@ export function ThreadPage() {
   if (items === null) {
     return <p className="p-8 text-sm text-muted-foreground">This conversation no longer exists.</p>;
   }
-  if (!items && loadError) return <p className="p-8 text-sm text-red-600">{loadError}</p>;
+  if (!items && loadError) return <p className="p-8 text-sm text-destructive">{loadError}</p>;
   const remove = async () => {
-    if (!confirm('Delete this conversation and its sandbox? This cannot be undone.')) return;
+    const sure = await confirmAction({
+      title: 'Delete this conversation?',
+      text: 'Its sandbox and files go with it. This cannot be undone.',
+      action: 'Delete',
+      destructive: true,
+    });
+    if (!sure) return;
     await api('DELETE', `/api/threads/${threadId}`);
     await navigate(
       thread?.projectId
@@ -814,7 +829,7 @@ export function ThreadPage() {
                   .filter(Boolean)
                   .join(' · ')}
             </span>
-            {switchError && <span className="shrink-0 text-xs text-red-600">{switchError}</span>}
+            {switchError && <span className="shrink-0 text-xs text-destructive">{switchError}</span>}
             <fieldset
               aria-label="View"
               disabled={!thread || switching}
@@ -913,7 +928,7 @@ export function ThreadPage() {
                     <Square size={10} aria-hidden className="fill-current" />
                     Stop
                   </button>
-                  {stopError && <span className="text-red-600">{stopError}</span>}
+                  {stopError && <span className="text-destructive">{stopError}</span>}
                 </p>
               )}
               {items?.filter(queued).map((item) => (

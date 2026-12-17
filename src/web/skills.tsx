@@ -2,6 +2,7 @@ import { FolderPlus, Trash2 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { Skill, SkillFolder, SkillScope } from '../shared/types.ts';
 import { api, useStore } from './client.ts';
+import { confirmAction } from './confirm.tsx';
 
 const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
 const WHERE: Record<SkillScope, string> = { all: 'Everywhere', projects: 'Chosen projects', off: 'Off' };
@@ -45,7 +46,7 @@ function SkillRow(props: {
           </select>
         )}
       </div>
-      {skill.error && <p className="break-all text-sm text-red-600">{skill.error}</p>}
+      {skill.error && <p className="break-all text-sm text-destructive">{skill.error}</p>}
       {!skill.hiddenBy && skill.scope === 'projects' && (
         <fieldset className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           <legend className="sr-only">Projects {skill.name} applies to</legend>
@@ -138,7 +139,7 @@ export function SkillsSection() {
           Add folder
         </button>
       </form>
-      {error && <p className="mb-4 text-sm text-red-600">{error}</p>}
+      {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
       {folders?.length === 0 && (
         <p className="text-sm text-muted-foreground">
           No folders yet. A skill is a folder with a <code className="font-mono text-xs">SKILL.md</code> file
@@ -166,10 +167,14 @@ export function SkillsSection() {
             </label>
             <button
               type="button"
-              onClick={() => {
-                if (confirm(`Remove ${folder.path} from frencrew? The folder itself is not touched.`)) {
-                  void run(() => api('DELETE', `/api/skills/${folder.id}`));
-                }
+              onClick={async () => {
+                const sure = await confirmAction({
+                  title: 'Remove this skill folder?',
+                  text: `${folder.path} is removed from frencrew. The folder itself is not touched.`,
+                  action: 'Remove',
+                  destructive: true,
+                });
+                if (sure) void run(() => api('DELETE', `/api/skills/${folder.id}`));
               }}
               aria-label={`Remove ${folder.path}`}
               title="Remove from frencrew"
@@ -178,7 +183,7 @@ export function SkillsSection() {
               <Trash2 size={14} />
             </button>
           </div>
-          {folder.error && <p className="px-4 py-3 text-sm text-red-600">{folder.error}</p>}
+          {folder.error && <p className="px-4 py-3 text-sm text-destructive">{folder.error}</p>}
           {!folder.error && folder.skills.length === 0 && (
             <p className="px-4 py-3 text-sm text-muted-foreground">No skills in this folder now.</p>
           )}

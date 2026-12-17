@@ -2,6 +2,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { Trash2 } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { api, useStore } from './client.ts';
+import { confirmAction } from './confirm.tsx';
 import { NewThread } from './thread.tsx';
 
 export function ProjectsPage() {
@@ -49,12 +50,12 @@ export function ProjectsPage() {
         <button
           type="submit"
           disabled={busy || !path.trim()}
-          className="rounded-md bg-accent px-3 py-1.5 text-sm text-white disabled:opacity-50"
+          className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
         >
           Add project
         </button>
       </form>
-      {error && <p className="mb-2 text-sm text-red-600">{error}</p>}
+      {error && <p className="mb-2 text-sm text-destructive">{error}</p>}
       {projects.length === 0 ? (
         <p className="mt-6 text-sm text-muted-foreground">No projects yet. Add one by its folder.</p>
       ) : (
@@ -77,10 +78,14 @@ export function ProjectsPage() {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => {
-                    if (confirm(`Remove ${project.name} from frencrew? The folder stays as it is.`)) {
-                      void run(() => api('DELETE', `/api/projects/${project.id}`));
-                    }
+                  onClick={async () => {
+                    const sure = await confirmAction({
+                      title: `Remove ${project.name}?`,
+                      text: 'It is removed from frencrew. The folder stays as it is.',
+                      action: 'Remove',
+                      destructive: true,
+                    });
+                    if (sure) void run(() => api('DELETE', `/api/projects/${project.id}`));
                   }}
                   title="Remove project"
                   aria-label={`Remove ${project.name}`}

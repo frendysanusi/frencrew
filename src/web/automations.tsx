@@ -3,6 +3,7 @@ import { Pencil, Play, Trash2 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { Automation, Automations, Branches } from '../shared/types.ts';
 import { api, useStore } from './client.ts';
+import { confirmAction } from './confirm.tsx';
 import { primary, SignInCard, secondary } from './signin.tsx';
 import { PICKED, type Picked, SettingsPickers, settle, threadLink, useThreadOptions } from './thread.tsx';
 
@@ -96,7 +97,7 @@ export function AutomationsPage() {
           }}
         />
       )}
-      {(error || loadError) && <p className="mb-2 text-sm text-red-600">{error || loadError}</p>}
+      {(error || loadError) && <p className="mb-2 text-sm text-destructive">{error || loadError}</p>}
       {listed && listed.automations.length === 0 && !editing && (
         <p className="mt-6 text-sm text-muted-foreground">
           No automations yet. Make one for something you ask for regularly.
@@ -104,7 +105,7 @@ export function AutomationsPage() {
       )}
       {listed && listed.automations.length > 0 && (
         <>
-          <p className={`mb-2 text-sm ${left ? 'text-muted-foreground' : 'text-red-600'}`}>
+          <p className={`mb-2 text-sm ${left ? 'text-muted-foreground' : 'text-destructive'}`}>
             {left
               ? `${left} of ${MAX_RUNS} runs left today, over all automations.`
               : `All ${MAX_RUNS} runs for today are used. Runs start again tomorrow.`}
@@ -121,7 +122,7 @@ export function AutomationsPage() {
                     disabled={busy}
                     aria-label={`${a.name}: on`}
                     title={a.enabled ? 'On. Click to pause it.' : 'Off. Click to turn it on.'}
-                    className="mt-1 size-4 shrink-0 cursor-pointer accent-accent disabled:cursor-not-allowed"
+                    className="mt-1 size-4 shrink-0 cursor-pointer accent-primary disabled:cursor-not-allowed"
                     onChange={(e) =>
                       run(() => api('PATCH', `/api/automations/${a.id}`, { enabled: e.target.checked }))
                     }
@@ -134,7 +135,7 @@ export function AutomationsPage() {
                     </div>
                     {a.lastRun && (
                       <div
-                        className={`mt-1 text-sm ${a.lastRun.error ? 'text-red-600' : 'text-muted-foreground'}`}
+                        className={`mt-1 text-sm ${a.lastRun.error ? 'text-destructive' : 'text-muted-foreground'}`}
                       >
                         Last run{' '}
                         {new Date(a.lastRun.at).toLocaleString([], {
@@ -145,7 +146,7 @@ export function AutomationsPage() {
                         {thread && (
                           <>
                             {' · '}
-                            <Link {...threadLink(thread)} className="text-accent underline">
+                            <Link {...threadLink(thread)} className="text-primary underline">
                               Open ({STATUS[thread.status]})
                             </Link>
                           </>
@@ -179,11 +180,16 @@ export function AutomationsPage() {
                     disabled={busy}
                     title="Delete"
                     aria-label={`Delete ${a.name}`}
-                    onClick={() => {
-                      if (confirm(`Delete ${a.name}? Its past conversations stay.`)) {
-                        if (editing !== 'new' && editing?.id === a.id) setEditing(null);
-                        void run(() => api('DELETE', `/api/automations/${a.id}`));
-                      }
+                    onClick={async () => {
+                      const sure = await confirmAction({
+                        title: `Delete ${a.name}?`,
+                        text: 'Its past conversations stay.',
+                        action: 'Delete',
+                        destructive: true,
+                      });
+                      if (!sure) return;
+                      if (editing !== 'new' && editing?.id === a.id) setEditing(null);
+                      void run(() => api('DELETE', `/api/automations/${a.id}`));
                     }}
                   >
                     <Trash2 size={16} />
@@ -329,7 +335,7 @@ function AutomationForm({ automation, onDone }: { automation?: Automation; onDon
       <div className="flex flex-col gap-1.5 text-sm font-medium">
         Model and access
         {signedOut && <SignInCard onClose={reload} />}
-        {optionsError && <p className="font-normal text-red-600">{optionsError}</p>}
+        {optionsError && <p className="font-normal text-destructive">{optionsError}</p>}
         {options ? (
           <div className="flex flex-wrap gap-2 font-normal">
             <SettingsPickers options={options} value={picked} unattended onChange={setPicked} />
@@ -352,7 +358,7 @@ function AutomationForm({ automation, onDone }: { automation?: Automation; onDon
                 key={n}
                 type="button"
                 aria-pressed={on}
-                className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-sm ${on ? 'border-accent bg-accent text-white' : 'border-border hover:bg-muted'}`}
+                className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-sm ${on ? 'border-primary bg-primary text-primary-foreground' : 'border-border hover:bg-muted'}`}
                 onClick={() => setDays(on ? days.filter((d) => d !== n) : [...days, n])}
               >
                 {label}
@@ -371,7 +377,7 @@ function AutomationForm({ automation, onDone }: { automation?: Automation; onDon
         </div>
         <p className="text-muted-foreground">This computer's time.</p>
       </fieldset>
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {error && <p className="text-sm text-destructive">{error}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" className={secondary} onClick={onDone}>
           Cancel

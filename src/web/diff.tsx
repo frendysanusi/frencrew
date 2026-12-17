@@ -330,7 +330,7 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
           className={`${field} resize-y`}
         />
       </label>
-      {error && <p className="text-red-600">{error}</p>}
+      {error && <p className="text-destructive">{error}</p>}
       <div className="flex items-center gap-2">
         <button
           type="submit"
@@ -475,8 +475,8 @@ export function DiffPanel(props: {
         </button>
       </header>
       <div className="flex flex-1 flex-col gap-3 overflow-auto p-4">
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        {unsent && <p className="text-sm text-red-600">Your comments were not sent: {unsent}</p>}
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        {unsent && <p className="text-sm text-destructive">Your comments were not sent: {unsent}</p>}
         {!diff && !error && <p className="text-sm text-muted-foreground">Reading the changes…</p>}
         {diff && files.length === 0 && (
           <p className="text-sm text-muted-foreground">
