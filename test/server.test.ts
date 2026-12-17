@@ -49,6 +49,7 @@ describe('first start', () => {
       .sort();
     db.close();
     expect(tables).toEqual([
+      'automation_runs',
       'automations',
       'events',
       'projects',

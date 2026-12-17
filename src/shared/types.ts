@@ -35,6 +35,8 @@ export type Thread = {
   // Set for a Projects thread: the repo it works on and the branch its clone started from.
   projectId: string | null;
   branch: string | null;
+  // The automation whose run this is, while that automation exists.
+  automationId: string | null;
   unread: boolean;
   // Its turn can't start until one of the sandboxes is free.
   waiting: boolean;
@@ -137,6 +139,29 @@ export type SkillFolder = {
 };
 
 export type Project = { id: string; name: string; path: string };
+
+// A message sent on its own, on `days` (0 = Sunday) at `time` ("HH:MM", this computer's clock).
+// Each run is a new thread with these settings. `lastRun`: its thread, or why none was started.
+export type Automation = {
+  id: string;
+  name: string;
+  message: string;
+  projectId: string | null;
+  branch: string | null;
+  harness: Cli;
+  model: string;
+  effort: string | null;
+  approvals: 'auto' | 'full';
+  files: Thread['files'];
+  network: Thread['network'];
+  days: number[];
+  time: string;
+  enabled: boolean;
+  lastRun?: { at: number; threadId: string | null; error: string | null };
+};
+
+// `runsLeft`: how many more runs may start today, over all automations.
+export type Automations = { automations: Automation[]; runsLeft: number };
 
 // A project's local branches. `current` is the one checked out, if any.
 export type Branches = { branches: string[]; current: string | null };

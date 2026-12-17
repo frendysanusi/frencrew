@@ -8,6 +8,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import type { ServerMessage } from '../shared/types.ts';
 import { ensureHome, guard, loadToken, login } from './auth.ts';
+import { type Automations, automationRoutes, createAutomations } from './automations.ts';
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
 import { createProjects, type Projects, projectRoutes } from './projects.ts';
@@ -26,6 +27,7 @@ export function createApp(
   threads?: Threads,
   projects?: Projects,
   skills?: Skills,
+  automations?: Automations,
 ) {
   const app = new Hono();
   app.get('/api/login', login(token));
@@ -35,6 +37,7 @@ export function createApp(
   if (threads) app.route('/api/threads', threadRoutes(threads));
   if (projects) app.route('/api/projects', projectRoutes(projects));
   if (skills) app.route('/api/skills', skillRoutes(skills));
+  if (automations) app.route('/api/automations', automationRoutes(automations));
   app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
   if (webDir) {
     app.use('/*', serveStatic({ root: webDir }));
@@ -71,7 +74,10 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
     },
   });
   threads.start();
-  const app = createApp(token, existsSync(WEB_DIR) ? WEB_DIR : null, signIn, threads, projects, skills);
+  const automations = createAutomations({ db, threads });
+  automations.start();
+  const web = existsSync(WEB_DIR) ? WEB_DIR : null;
+  const app = createApp(token, web, signIn, threads, projects, skills, automations);
 
   const server = await new Promise<Server>((resolve) => {
     const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>
@@ -88,6 +94,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
     token,
     loginUrl: `http://127.0.0.1:${config.webPort ?? port}/api/login?token=${token}`,
     async close() {
+      await automations.close();
       await threads.close();
       for (const client of wss.clients) client.terminate();
       await new Promise((resolve) => server.close(resolve));

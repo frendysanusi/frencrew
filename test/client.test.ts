@@ -14,6 +14,7 @@ const thread = (id: string): Thread => ({
   network: 'open',
   projectId: null,
   branch: null,
+  automationId: null,
   unread: false,
   waiting: false,
   terminal: false,

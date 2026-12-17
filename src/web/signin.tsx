@@ -205,3 +205,34 @@ export function SignInDialog({ cli, onClose }: { cli: Cli; onClose: () => void }
     </dialog>
   );
 }
+
+// Shown where a model is needed and no CLI is signed in. `onClose`: a sign-in was closed, finished or not.
+export function SignInCard({ onClose }: { onClose: () => void }) {
+  const [cli, setCli] = useState<Cli | null>(null);
+  return (
+    <div className="rounded-md border border-border p-4">
+      <div className="text-sm font-medium">Sign in to start</div>
+      <p className="mt-1 text-sm text-muted-foreground">
+        frencrew uses your own Claude or ChatGPT account. Sign in to one of them, or both. Each signs in
+        inside a sandbox, and frencrew never sees your login.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className={primary} onClick={() => setCli('claude')}>
+          Sign in to Claude
+        </button>
+        <button type="button" className={secondary} onClick={() => setCli('codex')}>
+          Sign in to Codex
+        </button>
+      </div>
+      {cli && (
+        <SignInDialog
+          cli={cli}
+          onClose={() => {
+            setCli(null);
+            onClose();
+          }}
+        />
+      )}
+    </div>
+  );
+}

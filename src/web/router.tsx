@@ -1,5 +1,6 @@
 import { createRootRoute, createRoute, createRouter, redirect } from '@tanstack/react-router';
 import type { JSX } from 'react';
+import { AutomationsPage } from './automations.tsx';
 import { EmptyState, Layout } from './layout.tsx';
 import { ProjectPage, ProjectsPage } from './projects.tsx';
 import { SECTIONS, type Section } from './sections.ts';
@@ -8,6 +9,7 @@ import { AssistantPage, ThreadPage } from './thread.tsx';
 
 const PAGES: Partial<Record<Section['path'], () => JSX.Element>> = {
   '/assistant': AssistantPage,
+  '/automations': AutomationsPage,
   '/projects': ProjectsPage,
   '/settings': SettingsPage,
 };
