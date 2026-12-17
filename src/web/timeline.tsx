@@ -15,7 +15,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Streamdown } from 'streamdown';
 import { Badge } from '@/components/ui/badge.tsx';
 import { Button } from '@/components/ui/button.tsx';
@@ -44,25 +44,28 @@ export const queued = (item: TimelineItem) => item.kind === 'user' && item.state
 
 // A conversation's items, in order. A request about a tool call is shown inside that call's card.
 export function Timeline({ items, threadId }: { items: TimelineItem[]; threadId: string }) {
-  const tools = items.filter((i): i is Tool => i.kind === 'tool');
-  // The tool call a request is about. A question does not name its call, which has the question as its title.
-  const toolOf = (item: TimelineItem) => {
-    if (item.kind !== 'request') return undefined;
-    if (item.toolId) return tools.find((t) => t.id === item.toolId)?.id;
-    const asked = [item.title, ...(item.questions ?? []).map((q) => q.text)];
-    return tools.findLast((t) => items.indexOf(t) < items.indexOf(item) && asked.includes(t.title))?.id;
-  };
-  const about = (item: TimelineItem): item is Request => toolOf(item) !== undefined;
+  // The requests shown inside each tool call's card, worked out once per change to the items.
+  const inside = useMemo(() => {
+    const found = new Map<string, Request[]>();
+    const tools: Tool[] = [];
+    for (const item of items) {
+      if (item.kind === 'tool') tools.push(item);
+      if (item.kind !== 'request') continue;
+      // A question does not name its call, which came before it and has the question as its title.
+      const asked = [item.title, ...(item.questions ?? []).map((q) => q.text)];
+      const tool = item.toolId
+        ? items.find((t) => t.kind === 'tool' && t.id === item.toolId)
+        : tools.findLast((t) => asked.includes(t.title));
+      if (tool) found.set(tool.id, [...(found.get(tool.id) ?? []), item]);
+    }
+    return found;
+  }, [items]);
+  const merged = new Set([...inside.values()].flat());
   return items
-    .filter((item) => !queued(item) && !about(item))
+    .filter((item) => !queued(item) && !(item.kind === 'request' && merged.has(item)))
     .map((item) =>
       item.kind === 'tool' ? (
-        <ToolCard
-          key={item.id}
-          item={item}
-          threadId={threadId}
-          requests={items.filter((i): i is Request => toolOf(i) === item.id)}
-        />
+        <ToolCard key={item.id} item={item} threadId={threadId} requests={inside.get(item.id) ?? []} />
       ) : (
         <Item key={item.id} item={item} threadId={threadId} />
       ),
@@ -77,19 +80,25 @@ function ToolCard({ item, threadId, requests }: { item: Tool; threadId: string; 
   const answered = requests.filter((r) => r.answer !== undefined).at(-1);
   return (
     <div
-      className={`overflow-hidden rounded-xl border bg-card/80 text-sm shadow-xs [div+&]:-mt-2 ${open.length ? 'border-amber-500/60' : ''}`}
+      data-tool
+      className={`overflow-hidden rounded-xl border bg-card/80 text-sm shadow-xs [[data-tool]+&]:-mt-2 ${open.length ? 'border-amber-500/60' : ''}`}
     >
       <details className="group">
         <summary className="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 [&::-webkit-details-marker]:hidden">
           <Kind size={15} className="shrink-0 text-muted-foreground" aria-hidden />
-          <span className="min-w-0 flex-1 truncate font-mono text-xs">{item.title}</span>
+          {/* In full while it is being asked about: what is allowed must be readable to the end. */}
+          <span
+            className={`min-w-0 flex-1 font-mono text-xs ${open.length ? 'whitespace-pre-wrap wrap-anywhere' : 'truncate'}`}
+          >
+            {item.title}
+          </span>
           {item.diffs && (
             <span className="shrink-0 text-xs text-muted-foreground">
               {item.diffs.length === 1 ? '1 file' : `${item.diffs.length} files`}
             </span>
           )}
           {answered && (
-            <Badge variant="secondary" className="max-w-48 shrink-0 font-normal">
+            <Badge variant="secondary" className="max-w-48 shrink-0 font-normal" title={answered.answer}>
               <span className="truncate">{answered.answer}</span>
             </Badge>
           )}
@@ -123,16 +132,16 @@ function ToolCard({ item, threadId, requests }: { item: Tool; threadId: string; 
       </details>
       {open.map((request) => (
         <div key={request.id} className="border-t border-amber-500/40 bg-amber-500/5 p-3">
-          <RequestBody threadId={threadId} item={request} merged />
+          <RequestBody threadId={threadId} item={request} shown={item.title} />
         </div>
       ))}
     </div>
   );
 }
 
-// What an open request asks, and the ways to answer. `merged`: inside the card of the tool call
-// it is about, whose title already says what is asked.
-function RequestBody({ threadId, item, merged }: { threadId: string; item: Request; merged?: boolean }) {
+// What an open request asks, and the ways to answer. `shown`: the title of the tool call whose card
+// it is inside, which is not said twice.
+function RequestBody({ threadId, item, shown }: { threadId: string; item: Request; shown?: string }) {
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   const [picked, setPicked] = useState<Record<string, string | string[]>>({});
@@ -166,7 +175,9 @@ function RequestBody({ threadId, item, merged }: { threadId: string; item: Reque
     return (
       <div className="flex flex-col gap-2.5">
         <p className="font-medium">Allow this?</p>
-        {!merged && <p className="whitespace-pre-wrap wrap-anywhere font-mono text-xs">{item.title}</p>}
+        {item.title !== shown && (
+          <p className="whitespace-pre-wrap wrap-anywhere font-mono text-xs">{item.title}</p>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           {item.options.map((o) => (
             <Button
@@ -191,7 +202,6 @@ function RequestBody({ threadId, item, merged }: { threadId: string; item: Reque
 
   const set = (key: string, value: string | string[]) => setPicked((p) => ({ ...p, [key]: value }));
   const answers = Object.fromEntries(Object.entries(picked).filter(([, value]) => value.length > 0));
-  const one = item.questions?.length === 1;
   return (
     <form
       className="flex flex-col gap-4"
@@ -204,8 +214,9 @@ function RequestBody({ threadId, item, merged }: { threadId: string; item: Reque
         const chosen = picked[q.key];
         return (
           <fieldset key={q.key} className="flex flex-col gap-2">
-            {/* The card's title already asks a single question. */}
-            <legend className={merged && one ? 'sr-only' : 'mb-2 font-medium'}>{q.text || item.title}</legend>
+            <legend className={(q.text || item.title) === shown ? 'sr-only' : 'mb-2 font-medium'}>
+              {q.text || item.title}
+            </legend>
             {q.options.map((o) => (
               <label
                 key={o.label}

@@ -97,7 +97,9 @@ export function SettingsPickers(props: {
     ['codex', 'Codex (OpenAI)', options.codex?.models ?? []],
   ] as const;
   const listed = groups.some(([cli, , models]) => cli === harness && models.some((m) => m.value === model));
-  const access = harness === 'codex' ? 'full' : value.approvals;
+  // An automation saved before Ask first was ruled out runs with Auto.
+  const approvals = props.unattended && value.approvals === 'ask' ? 'auto' : value.approvals;
+  const access = harness === 'codex' ? 'full' : approvals;
   const level = efforts.find((e) => e.value === effort && e.value !== 'default');
   // What differs from a plain conversation, said on the button.
   const summary = [
@@ -162,7 +164,7 @@ export function SettingsPickers(props: {
             ) : (
               <Choice
                 label="Access"
-                value={value.approvals}
+                value={approvals}
                 options={
                   props.unattended
                     ? ([

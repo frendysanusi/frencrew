@@ -7,6 +7,7 @@ import {
   LoaderCircle,
   Paperclip,
   Square,
+  SquareTerminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -151,8 +152,10 @@ function Composer(props: {
           <Paperclip />
         </Button>
         {props.children}
-        <span className="ml-auto text-xs text-muted-foreground max-sm:hidden">Enter to send</span>
-        <Button type="submit" size="sm" disabled={blocked} className="cursor-pointer max-sm:ml-auto">
+        <span className="ml-auto text-xs text-muted-foreground max-md:hidden">
+          Enter to send, Shift+Enter for a new line
+        </span>
+        <Button type="submit" size="sm" disabled={blocked} className="cursor-pointer max-md:ml-auto">
           {props.sendLabel ?? 'Send'}
           <ArrowUp aria-hidden />
         </Button>
@@ -466,7 +469,7 @@ export function ThreadPage() {
                   ]
                     .filter((chip): chip is string => !!chip)
                     .map((chip) => (
-                      <Badge key={chip} variant="secondary" className="shrink truncate font-normal">
+                      <Badge key={chip} variant="secondary" className="shrink-0 font-normal">
                         {chip}
                       </Badge>
                     ))}
@@ -532,6 +535,23 @@ export function ThreadPage() {
             </button>
           </div>
         </header>
+        {terminal && (
+          <div className="mx-4 mt-3 flex items-center gap-2 rounded-xl border bg-card/80 px-3 py-2 text-sm shadow-xs">
+            <SquareTerminal size={15} className="shrink-0 text-primary" aria-hidden />
+            <span className="min-w-0 flex-1">
+              Chat is paused while the terminal is open. What {who} does here still shows in Changes.
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="cursor-pointer"
+              onClick={() => show('chat')}
+            >
+              Back to chat
+            </Button>
+          </div>
+        )}
         {terminal && (
           <Suspense fallback={<p className="p-8 text-sm text-muted-foreground">Opening the terminal…</p>}>
             <TerminalView key={threadId} threadId={threadId} />
