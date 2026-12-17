@@ -115,3 +115,34 @@
   list-style-position: outside;
   padding-left: 1.5rem;
 }
+
+/* Code in an answer: one frame, no bar unless it names a language, and its buttons only when pointed at. */
+[data-streamdown="code-block"] {
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--card);
+}
+[data-streamdown="code-block-header"] {
+  height: 1.75rem;
+  padding-inline: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+[data-streamdown="code-block"][data-language=""] [data-streamdown="code-block-header"] {
+  display: none;
+}
+[data-streamdown="code-block-body"] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0.625rem 0.875rem;
+}
+[data-streamdown="code-block"] > .absolute {
+  top: 0.25rem;
+  right: 0.25rem;
+  opacity: 0;
+  transition: opacity 150ms;
+}
+[data-streamdown="code-block"]:is(:hover, :focus-within) > .absolute {
+  opacity: 1;
+}

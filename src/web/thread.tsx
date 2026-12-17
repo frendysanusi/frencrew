@@ -1,7 +1,7 @@
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import {
   ArrowUp,
-  Check,
+  CircleAlert,
   FileDiff,
   GitBranch,
   LoaderCircle,
@@ -21,32 +21,22 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Streamdown } from 'streamdown';
+import { Badge } from '@/components/ui/badge.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.tsx';
-import type {
-  Branches,
-  Cli,
-  Project,
-  RequestAnswer,
-  Thread,
-  ThreadOptions,
-  TimelineItem,
-} from '../shared/types.ts';
+import type { Branches, Cli, Project, Thread, ThreadOptions } from '../shared/types.ts';
 import { ApiError, api, upload, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { DiffPanel } from './diff.tsx';
-import { AccessPicker, PICKED, SettingsPickers, settle } from './pickers.tsx';
+import { ACCESS, AccessPicker, PICKED, SettingsPickers, settle } from './pickers.tsx';
 import { SIGN_IN, SignInCard, SignInDialog } from './signin.tsx';
+import { Item, queued, Timeline } from './timeline.tsx';
 
 // Loaded when a terminal is first opened: it brings the terminal emulator with it.
 const TerminalView = lazy(() => import('./terminal.tsx'));
 
 const MAX_FILES = 10;
 const MAX_FILE = 25 * 2 ** 20;
-
-const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
-const pre = 'max-h-80 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 font-mono text-xs';
 
 function Composer(props: {
   disabled?: boolean;
@@ -174,6 +164,7 @@ function Composer(props: {
 
 // What each CLI is called where the page speaks of it.
 export const WHO = { claude: 'Claude', codex: 'Codex' };
+const STATUS = { working: 'Working', needs_you: 'Needs you', done: 'Done', failed: 'Failed' };
 
 // The models to pick from, read from the CLIs that are signed in. `signedOut`: none is.
 export function useThreadOptions() {
@@ -356,235 +347,6 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
   );
 }
 
-function ToolCard({ item }: { item: Extract<TimelineItem, { kind: 'tool' }> }) {
-  const Icon = item.status === 'completed' ? Check : item.status === 'failed' ? X : LoaderCircle;
-  const running = item.status === 'pending' || item.status === 'in_progress';
-  const output = item.output ?? item.text;
-  return (
-    <details className="rounded-md border border-border text-sm [details+&]:-mt-2">
-      <summary className="flex cursor-pointer items-center gap-2 px-3 py-2">
-        <Icon
-          size={14}
-          aria-label={item.status}
-          className={
-            running
-              ? 'animate-spin text-muted-foreground'
-              : item.status === 'failed'
-                ? 'text-destructive'
-                : 'text-muted-foreground'
-          }
-        />
-        <span className="truncate font-mono text-xs">{item.title}</span>
-      </summary>
-      <div className="flex flex-col gap-2 border-t border-border p-3">
-        {item.diffs?.map((diff) => (
-          <div key={diff.path}>
-            <div className="mb-1 font-mono text-xs text-muted-foreground">{diff.path}</div>
-            <pre className={pre}>{diff.newText}</pre>
-          </div>
-        ))}
-        {/* A command is already the card's title, and an edit shows as its diff. */}
-        {!item.diffs && item.tool !== 'execute' && item.input && <pre className={pre}>{item.input}</pre>}
-        {!item.diffs && !output && (item.tool === 'execute' || !item.input) && (
-          <span className="text-xs text-muted-foreground">{running ? 'Running…' : 'No output.'}</span>
-        )}
-        {output && <pre className={pre}>{output}</pre>}
-      </div>
-    </details>
-  );
-}
-
-const button = 'rounded-md border border-border px-3 py-1 text-sm hover:bg-muted disabled:opacity-50';
-const primary = 'rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground disabled:opacity-50';
-
-// A card Claude waits on: leave to act, or questions. Once answered it is one quiet line.
-function RequestCard({
-  threadId,
-  item,
-}: {
-  threadId: string;
-  item: Extract<TimelineItem, { kind: 'request' }>;
-}) {
-  const [error, setError] = useState('');
-  const [sending, setSending] = useState(false);
-  const [picked, setPicked] = useState<Record<string, string | string[]>>({});
-
-  if (item.answer !== undefined) {
-    const answered = item.questions && item.answer !== 'Skipped' && item.answer !== 'No answer';
-    return (
-      <p className="-mt-2 text-xs text-muted-foreground">
-        {answered && 'You answered: '}
-        {item.answer}
-      </p>
-    );
-  }
-  const send = async (body: RequestAnswer) => {
-    setSending(true);
-    setError('');
-    try {
-      await api('POST', `/api/threads/${threadId}/requests/${item.id}`, body);
-    } catch (e) {
-      setError((e as Error).message);
-      setSending(false);
-    }
-  };
-  const card = 'rounded-md border border-amber-500/60 bg-amber-500/5 p-3 text-sm';
-
-  if (item.options) {
-    const always = item.options.find((o) => o.kind === 'allow_always');
-    // Short labels only when each says one thing. Otherwise Claude's own words tell the choices apart.
-    const kinds = item.options.map((o) => o.kind);
-    const plain = new Set(kinds).size === kinds.length;
-    const label = (o: { name: string; kind: string }) =>
-      !plain
-        ? o.name
-        : o.kind === 'allow_once'
-          ? 'Allow'
-          : o.kind === 'allow_always'
-            ? 'Always allow'
-            : o.kind.startsWith('reject')
-              ? 'Deny'
-              : o.name;
-    return (
-      <div className={card}>
-        <p className="font-medium">Allow Claude to do this?</p>
-        <p className="mt-1 whitespace-pre-wrap wrap-anywhere font-mono text-xs">{item.title}</p>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {item.options.map((o) => (
-            <button
-              key={o.id}
-              type="button"
-              disabled={sending}
-              onClick={() => send({ optionId: o.id })}
-              className={o.kind === 'allow_once' ? primary : button}
-            >
-              {label(o)}
-            </button>
-          ))}
-          {error && <span className="text-destructive">{error}</span>}
-        </div>
-        {plain && always && (
-          <p className="mt-2 text-xs text-muted-foreground">
-            Always allow, in Claude's words: "{always.name}"
-          </p>
-        )}
-      </div>
-    );
-  }
-
-  const set = (key: string, value: string | string[]) => setPicked((p) => ({ ...p, [key]: value }));
-  const answers = Object.fromEntries(Object.entries(picked).filter(([, value]) => value.length > 0));
-  return (
-    <form
-      className={`${card} flex flex-col gap-4`}
-      onSubmit={(e) => {
-        e.preventDefault();
-        void send({ answers });
-      }}
-    >
-      {item.questions?.map((q) => {
-        const chosen = picked[q.key];
-        return (
-          <fieldset key={q.key} className="flex flex-col gap-1.5">
-            <legend className="mb-1.5 font-medium">{q.text || item.title}</legend>
-            {q.options.map((o) => (
-              <label key={o.label} className="flex cursor-pointer items-baseline gap-2">
-                <input
-                  type={q.multi ? 'checkbox' : 'radio'}
-                  name={`${item.id}-${q.key}`}
-                  checked={q.multi ? Array.isArray(chosen) && chosen.includes(o.label) : chosen === o.label}
-                  onChange={(e) => {
-                    if (!q.multi) return set(q.key, o.label);
-                    const before = Array.isArray(chosen) ? chosen : [];
-                    set(q.key, e.target.checked ? [...before, o.label] : before.filter((l) => l !== o.label));
-                  }}
-                />
-                <span>
-                  {o.label}
-                  {o.description && o.description !== o.label && (
-                    <span className="text-muted-foreground"> · {o.description}</span>
-                  )}
-                </span>
-              </label>
-            ))}
-            <input
-              type="text"
-              aria-label={`Your own answer to: ${q.text || item.title}`}
-              placeholder="Or type your own answer"
-              maxLength={2000}
-              className={`${field} mt-1`}
-              onChange={(e) => set(`${q.key}_custom`, e.target.value)}
-            />
-          </fieldset>
-        );
-      })}
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="submit" disabled={sending || !Object.keys(answers).length} className={primary}>
-          Answer
-        </button>
-        <button type="button" disabled={sending} onClick={() => send({})} className={button}>
-          Skip
-        </button>
-        {error && <span className="text-destructive">{error}</span>}
-      </div>
-    </form>
-  );
-}
-
-function Item({ item, threadId }: { item: TimelineItem; threadId: string }) {
-  switch (item.kind) {
-    case 'request':
-      return <RequestCard threadId={threadId} item={item} />;
-    case 'user':
-      return (
-        <div className="mt-4 ml-auto flex max-w-[85%] flex-col items-end gap-1 first:mt-0">
-          <div
-            className={`max-w-full whitespace-pre-wrap wrap-anywhere rounded-2xl bg-muted px-4 py-2.5 text-sm leading-relaxed ${item.state ? 'opacity-60' : ''}`}
-          >
-            {item.text}
-          </div>
-          {item.files?.map((name) => (
-            <span key={name} className="flex max-w-full items-center gap-1 text-xs text-muted-foreground">
-              <Paperclip size={12} aria-hidden className="shrink-0" />
-              <span className="truncate">{name}</span>
-            </span>
-          ))}
-          {item.state && (
-            <span className="text-xs text-muted-foreground">
-              {item.state === 'queued' ? 'Queued. Sent when the current turn finishes.' : 'Not sent'}
-            </span>
-          )}
-        </div>
-      );
-    case 'assistant':
-      return (
-        <div className="text-sm leading-relaxed">
-          <Streamdown>{item.text}</Streamdown>
-        </div>
-      );
-    case 'tool':
-      return <ToolCard item={item} />;
-    case 'notice':
-      return (
-        <p className={`text-sm ${item.error ? 'text-destructive' : 'text-muted-foreground'}`}>{item.text}</p>
-      );
-  }
-}
-
-// Queued messages are shown under the turn they are waiting for.
-const queued = (item: TimelineItem) => item.kind === 'user' && item.state === 'queued';
-
-// A request sits right under the tool card it is about, whatever arrived in between.
-function ordered(items: TimelineItem[]) {
-  const about = (item: TimelineItem) =>
-    item.kind === 'request' && items.some((i) => i.kind === 'tool' && i.id === item.toolId)
-      ? item.toolId
-      : null;
-  return items
-    .filter((item) => !queued(item) && !about(item))
-    .flatMap((item) => [item, ...items.filter((i) => about(i) === item.id)]);
-}
-
 export function ThreadPage() {
   const { threadId } = useParams({ strict: false }) as { threadId: string };
   const navigate = useNavigate();
@@ -677,28 +439,45 @@ export function ThreadPage() {
   return (
     <div className="flex h-full">
       {/* Side by side there is room for both only on a wide window. On a narrow one the changes take its place. */}
-      <div className={`flex h-full min-w-0 flex-1 flex-col ${changes ? 'max-lg:hidden' : ''}`}>
-        <header className="border-b border-border">
+      {/* A veil over the sky, so a long conversation reads against something calm. */}
+      <div
+        className={`flex h-full min-w-0 flex-1 flex-col bg-background/70 backdrop-blur-md ${changes ? 'max-lg:hidden' : ''}`}
+      >
+        <header className="border-b bg-background/50">
           <div className="mx-auto flex max-w-3xl items-center gap-3 px-6 py-3">
-            <h1 className="min-w-24 truncate font-semibold">{thread?.title ?? '…'}</h1>
-            <span className="shrink-[3] truncate text-xs text-muted-foreground">
-              {thread &&
-                [
-                  thread.projectId && (project?.name ?? 'project'),
-                  thread.branch && `from ${thread.branch}`,
-                  thread.harness === 'codex' ? `Codex · ${thread.model}` : thread.model,
-                  thread.effort && `${thread.effort} reasoning`,
-                  thread.files === 'read_only' && 'read-only',
-                  thread.network === 'offline' && 'offline',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-            </span>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate font-semibold">{thread?.title ?? '…'}</h1>
+              {thread && (
+                <div className="mt-1 flex items-center gap-1.5 overflow-hidden">
+                  <Badge
+                    variant="outline"
+                    className={`shrink-0 gap-1.5 font-normal ${thread.status === 'needs_you' ? 'border-amber-500/60 text-amber-600 dark:text-amber-400' : thread.status === 'failed' ? 'border-destructive/50 text-destructive' : ''}`}
+                  >
+                    {thread.status === 'working' && <LoaderCircle className="animate-spin" aria-hidden />}
+                    {STATUS[thread.status]}
+                  </Badge>
+                  {[
+                    thread.projectId && `${project?.name ?? 'project'} · ${thread.branch}`,
+                    `${WHO[thread.harness]} · ${thread.model}`,
+                    thread.effort && `${thread.effort} reasoning`,
+                    ACCESS[thread.approvals],
+                    thread.files === 'read_only' && 'Read-only',
+                    thread.network === 'offline' && 'Offline',
+                  ]
+                    .filter((chip): chip is string => !!chip)
+                    .map((chip) => (
+                      <Badge key={chip} variant="secondary" className="shrink truncate font-normal">
+                        {chip}
+                      </Badge>
+                    ))}
+                </div>
+              )}
+            </div>
             {switchError && <span className="shrink-0 text-xs text-destructive">{switchError}</span>}
             <fieldset
               aria-label="View"
               disabled={!thread || switching}
-              className="ml-auto flex shrink-0 rounded-md border border-border p-0.5 text-xs"
+              className="flex shrink-0 rounded-lg border bg-card/60 p-0.5 text-xs"
             >
               {(['chat', 'terminal'] as const).map((view) => {
                 const on = (view === 'terminal') === terminal;
@@ -769,39 +548,47 @@ export function ThreadPage() {
             className="flex-1 overflow-auto [scrollbar-gutter:stable_both-edges]"
           >
             <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6">
-              {ordered(items ?? []).map((item) => (
-                <Item key={item.id} item={item} threadId={threadId} />
-              ))}
-              {working && (
-                <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                  {!asking && <LoaderCircle size={14} className="animate-spin" aria-hidden />}
-                  {asking
-                    ? `${who} is waiting for your answer.`
-                    : thread?.waiting
-                      ? 'Waiting for a free sandbox. Three others are working.'
-                      : `${who} is working…`}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStopError('');
-                      api('POST', `/api/threads/${threadId}/stop`).catch((error) =>
-                        setStopError(`Couldn't stop: ${(error as Error).message}`),
-                      );
-                    }}
-                    className="ml-2 flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-foreground hover:bg-muted"
-                  >
-                    <Square size={10} aria-hidden className="fill-current" />
-                    Stop
-                  </button>
-                  {stopError && <span className="text-destructive">{stopError}</span>}
-                </p>
-              )}
+              <Timeline items={items ?? []} threadId={threadId} />
               {items?.filter(queued).map((item) => (
                 <Item key={item.id} item={item} threadId={threadId} />
               ))}
             </div>
           </div>
           <div className="mx-auto w-full max-w-3xl px-6 pt-2 pb-5">
+            {working && (
+              <div
+                className={`mb-2 flex items-center gap-2 rounded-xl border px-3 py-2 text-sm shadow-xs ${asking ? 'border-amber-500/60 bg-amber-500/10' : 'bg-card/80'}`}
+              >
+                {asking ? (
+                  <CircleAlert size={15} className="shrink-0 text-amber-500" aria-hidden />
+                ) : (
+                  <LoaderCircle size={15} className="shrink-0 animate-spin text-primary" aria-hidden />
+                )}
+                <span className="min-w-0 flex-1 truncate">
+                  {asking
+                    ? `${who} is waiting for your answer.`
+                    : thread?.waiting
+                      ? 'Waiting for a free sandbox. Three others are working.'
+                      : `${who} is working…`}
+                </span>
+                {stopError && <span className="text-xs text-destructive">{stopError}</span>}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="cursor-pointer"
+                  onClick={() => {
+                    setStopError('');
+                    api('POST', `/api/threads/${threadId}/stop`).catch((error) =>
+                      setStopError(`Couldn't stop: ${(error as Error).message}`),
+                    );
+                  }}
+                >
+                  <Square className="fill-current" aria-hidden />
+                  Stop
+                </Button>
+              </div>
+            )}
             <Composer
               // A draft and its files belong to one conversation.
               key={threadId}
