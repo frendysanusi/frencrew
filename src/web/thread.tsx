@@ -6,6 +6,7 @@ import {
   lazy,
   type ReactNode,
   Suspense,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -13,14 +14,16 @@ import {
 import { Streamdown } from 'streamdown';
 import type {
   Branches,
+  Cli,
   Project,
   RequestAnswer,
   Thread,
   ThreadOptions,
   TimelineItem,
 } from '../shared/types.ts';
-import { api, upload, useStore } from './client.ts';
+import { ApiError, api, upload, useStore } from './client.ts';
 import { DiffPanel } from './diff.tsx';
+import { primary as filled, secondary as outlined, SIGN_IN, SignInDialog } from './signin.tsx';
 
 // Loaded when a terminal is first opened: it brings the terminal emulator with it.
 const TerminalView = lazy(() => import('./terminal.tsx'));
@@ -226,6 +229,9 @@ export function NewThread({ project }: { project?: Project }) {
   const [branch, setBranch] = useState('');
   const [options, setOptions] = useState<ThreadOptions | null>(null);
   const [error, setError] = useState('');
+  // No CLI is signed in yet, so there is no model to pick.
+  const [signedOut, setSignedOut] = useState(false);
+  const [signingIn, setSigningIn] = useState<Cli | null>(null);
   const [branchError, setBranchError] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
@@ -233,9 +239,17 @@ export function NewThread({ project }: { project?: Project }) {
   const [files, setFiles] = useState<Thread['files']>('read_write');
   const [network, setNetwork] = useState<Thread['network']>('open');
 
-  useEffect(() => {
-    api<ThreadOptions>('GET', '/api/threads/options').then(setOptions, (e: Error) => setError(e.message));
+  const loadOptions = useCallback(() => {
+    api<ThreadOptions>('GET', '/api/threads/options').then(
+      (found) => {
+        setOptions(found);
+        setSignedOut(false);
+        setError('');
+      },
+      (e: Error) => (e instanceof ApiError && e.status === 409 ? setSignedOut(true) : setError(e.message)),
+    );
   }, []);
+  useEffect(loadOptions, [loadOptions]);
   // Keyed by the id: the project object is replaced whenever the list is read again.
   const projectId = project?.id;
   useEffect(() => {
@@ -254,7 +268,7 @@ export function NewThread({ project }: { project?: Project }) {
   const picked =
     model ||
     (options?.models[0] ? `claude:${options.models[0].value}` : `codex:${options?.codex?.models[0]?.value}`);
-  const harness = picked.startsWith('codex:') ? 'codex' : 'claude';
+  const harness = options && picked.startsWith('codex:') ? 'codex' : 'claude';
   const who = WHO[harness];
   const cli = harness === 'codex' ? options?.codex : options;
   // Some models take fewer reasoning levels than their CLI lists.
@@ -307,6 +321,33 @@ export function NewThread({ project }: { project?: Project }) {
             Open Settings
           </Link>
         </p>
+      )}
+      {signedOut && (
+        <div className="rounded-md border border-border p-4">
+          <div className="text-sm font-medium">Sign in to start</div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            frencrew uses your own Claude or ChatGPT account. Sign in to one of them, or both. Each signs in
+            inside a sandbox, and frencrew never sees your login.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className={filled} onClick={() => setSigningIn('claude')}>
+              Sign in to Claude
+            </button>
+            <button type="button" className={outlined} onClick={() => setSigningIn('codex')}>
+              Sign in to Codex
+            </button>
+          </div>
+        </div>
+      )}
+      {signingIn && (
+        <SignInDialog
+          cli={signingIn}
+          // The sign-in may have finished just before the dialog was closed, so this asks either way.
+          onClose={() => {
+            setSigningIn(null);
+            loadOptions();
+          }}
+        />
       )}
       <Composer
         placeholder={project ? `What should ${who} do in this repo?` : `Ask ${who} anything`}
@@ -391,9 +432,23 @@ export function NewThread({ project }: { project?: Project }) {
               <option value="open">Network: open</option>
               <option value="offline">Network: offline</option>
             </select>
+            {(['claude', 'codex'] as const).map(
+              (other) =>
+                (other === 'claude' ? options.models.length === 0 : !options.codex) && (
+                  <button
+                    key={other}
+                    type="button"
+                    className="cursor-pointer text-sm text-accent underline"
+                    onClick={() => setSigningIn(other)}
+                  >
+                    Sign in to {SIGN_IN[other].label} for its models
+                  </button>
+                ),
+            )}
           </>
         ) : (
-          !error && (
+          !error &&
+          !signedOut && (
             <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
               <LoaderCircle size={14} className="animate-spin" aria-hidden />
               Asking for the models. This takes a few seconds after a restart.

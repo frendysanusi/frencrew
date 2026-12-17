@@ -16,7 +16,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 401)
-    throw new ApiError(401, 'Your session ended. Open the login link printed in the terminal.');
+    throw new ApiError(401, 'This browser is not logged in. Open the login link printed in the terminal.');
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new ApiError(res.status, body?.error ?? res.statusText);
