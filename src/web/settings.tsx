@@ -88,9 +88,7 @@ export function SettingsPage() {
         })}
       </ul>
       <h2 className="mt-10 mb-1 font-medium">Appearance</h2>
-      <p className="mb-4 text-sm text-muted-foreground">
-        How frencrew looks in this browser. System follows your computer's light or dark setting.
-      </p>
+      <p className="mb-4 text-sm text-muted-foreground">System follows your computer's setting.</p>
       <div
         role="radiogroup"
         aria-label="Theme"
