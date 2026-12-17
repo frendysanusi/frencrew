@@ -116,6 +116,47 @@
   padding-left: 1.5rem;
 }
 
+/* A new item of a conversation comes in softly, and a card's content fades in when it is opened. */
+@utility arrive {
+  animation: arrive 220ms ease-out;
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+details[open] > summary ~ * {
+  animation: arrive 160ms ease-out;
+}
+/* A place still being read. */
+@utility skeleton {
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--muted-foreground) 16%, transparent);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@layer base {
+  /* Where the keyboard is, on anything that does not draw a ring of its own. */
+  :where(a, button, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: has to win over every animation in the app */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: has to win over every animation in the app */
+    animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: has to win over every animation in the app */
+    transition-duration: 0.01ms !important;
+  }
+}
+
 /* Code in an answer: one frame, no bar unless it names a language, and its buttons only when pointed at. */
 [data-streamdown="code-block"] {
   gap: 0;

@@ -25,6 +25,7 @@ const LABEL = { added: 'new', deleted: 'deleted', renamed: 'renamed', modified: 
 const fileId = (path: string) => `diff-${path}`;
 // How much of the window the panel takes beside the chat, as chosen by dragging its edge.
 const WIDTH = 'frencrew-diff-width';
+const ENDS = ['pointerup', 'pointercancel', 'lostpointercapture'] as const;
 const tint = (line: string) =>
   line[0] === '+'
     ? 'bg-green-500/15'
@@ -353,7 +354,7 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
         </Button>
         <Button
           type="submit"
-          className="cursor-pointer"
+          className="cursor-pointer disabled:pointer-events-auto disabled:cursor-not-allowed"
           disabled={busy || !props.ready || !branch.trim() || !message.trim()}
           title={props.ready ? undefined : 'Wait until the changes are up to date.'}
         >
@@ -399,11 +400,9 @@ export function DiffPanel(props: {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [bringing, setBringing] = useState(false);
-  const [width, setWidthState] = useState(() => Number(localStorage.getItem(WIDTH)) || 50);
-  const setWidth = (next: number) => {
-    setWidthState(next);
-    localStorage.setItem(WIDTH, String(Math.round(next)));
-  };
+  const within = (width: number) => Math.min(70, Math.max(30, width || 50));
+  const [width, setWidth] = useState(() => within(Number(localStorage.getItem(WIDTH))));
+  const keep = (next: number) => localStorage.setItem(WIDTH, String(Math.round(next)));
   // Whether the diff was read since the work last could have changed.
   const [fresh, setFresh] = useState(false);
   const comments = useReview((state) => state.comments[threadId]) ?? NONE;
@@ -445,26 +444,38 @@ export function DiffPanel(props: {
     <aside
       aria-label="Changes"
       style={{ '--diff-width': `${width}%` } as CSSProperties}
-      className="relative flex w-full min-w-0 shrink-0 flex-col border-l bg-background/80 backdrop-blur-md lg:w-(--diff-width)"
+      className="relative flex w-full min-w-0 shrink-0 flex-col border-l bg-background/80 backdrop-blur-md lg:w-(--diff-width) lg:min-w-[27rem]"
     >
       {/* The edge between chat and changes, which can be dragged. */}
       <button
         type="button"
         aria-label="Resize the changes panel"
-        title="Drag to resize"
+        title="Drag to resize, or use the left and right arrow keys"
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          const next = within(width + (event.key === 'ArrowLeft' ? 2 : -2));
+          setWidth(next);
+          keep(next);
+        }}
         onPointerDown={(event) => {
-          event.currentTarget.setPointerCapture(event.pointerId);
-          const main = event.currentTarget.closest('main');
-          const move = (at: PointerEvent) => {
-            if (!main) return;
-            const { left, right } = main.getBoundingClientRect();
-            setWidth(Math.min(70, Math.max(30, ((right - at.clientX) / (right - left)) * 100)));
-          };
           const target = event.currentTarget;
+          const main = target.closest('main');
+          if (!main) return;
+          target.setPointerCapture(event.pointerId);
+          let last = width;
+          const move = (at: PointerEvent) => {
+            const { left, right } = main.getBoundingClientRect();
+            last = within(((right - at.clientX) / (right - left)) * 100);
+            setWidth(last);
+          };
+          // However the drag ends: released, cancelled, or the pointer taken away.
+          const end = () => {
+            target.removeEventListener('pointermove', move);
+            for (const type of ENDS) target.removeEventListener(type, end);
+            keep(last);
+          };
           target.addEventListener('pointermove', move);
-          target.addEventListener('pointerup', () => target.removeEventListener('pointermove', move), {
-            once: true,
-          });
+          for (const type of ENDS) target.addEventListener(type, end);
         }}
         className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none hover:bg-primary/30 active:bg-primary/40 max-lg:hidden"
       />
@@ -497,7 +508,7 @@ export function DiffPanel(props: {
           size="sm"
           onClick={() => setBringing(true)}
           disabled={bringing || working || terminal || files.length === 0}
-          className="shrink-0 cursor-pointer"
+          className="shrink-0 cursor-pointer disabled:pointer-events-auto disabled:cursor-not-allowed"
           title={
             working
               ? `Wait until ${props.who} has finished.`

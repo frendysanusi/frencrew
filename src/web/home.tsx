@@ -14,6 +14,7 @@ const STATUS = { working: 'Working', needs_you: 'Needs you', done: 'Done', faile
 // Where frencrew opens: a place to start a conversation, and what is waiting.
 export function HomePage() {
   const threads = useStore((s) => s.threads);
+  const loaded = useStore((s) => s.loaded);
   const projects = useStore((s) => s.projects);
   const status = useSignInStatus();
   const [now, setNow] = useState(Date.now());
@@ -50,7 +51,7 @@ export function HomePage() {
         </h1>
       </header>
       <NewThread home />
-      {threads.length === 0 && (
+      {loaded && threads.length === 0 && (
         <section className="rounded-xl border bg-card/80 p-5 shadow-sm">
           <h2 className="mb-3 text-sm font-medium">Getting started</h2>
           <ol className="flex flex-col gap-2 text-sm">

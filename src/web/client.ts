@@ -37,6 +37,8 @@ export async function upload(file: File): Promise<string> {
 
 type Store = {
   threads: Thread[];
+  // Whether reading the list of threads has been tried at least once.
+  loaded: boolean;
   projects: Project[];
   // Timelines of the threads opened so far. `null` means the thread is gone.
   timelines: Record<string, TimelineItem[] | null>;
@@ -59,6 +61,7 @@ const upsert = <T extends { id: string }>(list: T[], item: T) =>
 
 export const useStore = create<Store>((set, get) => ({
   threads: [],
+  loaded: false,
   projects: [],
   timelines: {},
   loadError: '',
@@ -71,6 +74,8 @@ export const useStore = create<Store>((set, get) => ({
       set({ threads: await api<Thread[]>('GET', '/api/threads') });
     } finally {
       listLoading = false;
+      // Also when it failed: the list is then what arrives over the socket, not a page that waits forever.
+      set({ loaded: true });
     }
     if (listStale) {
       listStale = false;

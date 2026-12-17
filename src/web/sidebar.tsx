@@ -11,6 +11,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu.tsx';
 import type { Cli, Thread } from '../shared/types.ts';
@@ -31,6 +32,13 @@ const GROUPS = [
   ['needs_you', 'Needs you'],
   ['working', 'Working'],
 ] as const;
+
+// The conversations as the list shows them: by what needs the user first, then newest first.
+const groupedBy = (threads: Thread[]) =>
+  [
+    ...GROUPS.map(([status, label]) => [label, threads.filter((t) => t.status === status)] as const),
+    ['Recent', threads.filter((t) => t.status === 'done' || t.status === 'failed')] as const,
+  ].filter(([, list]) => list.length > 0);
 
 // The app's mark: three agents working as one crew.
 export function BrandMark({ className = 'size-7' }: { className?: string }) {
@@ -66,6 +74,7 @@ const favicon = (waiting: boolean) =>
 
 export function Sidebar() {
   const threads = useStore((s) => s.threads);
+  const loaded = useStore((s) => s.loaded);
   const projects = useStore((s) => s.projects);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -79,10 +88,39 @@ export function Sidebar() {
     document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.setAttribute('href', favicon(waiting > 0));
   }, [waiting]);
 
-  const grouped = [
-    ...GROUPS.map(([status, label]) => [label, threads.filter((t) => t.status === status)] as const),
-    ['Recent', threads.filter((t) => t.status === 'done' || t.status === 'failed')] as const,
-  ].filter(([, list]) => list.length > 0);
+  const grouped = groupedBy(threads);
+  const navigate = useNavigate();
+  // Ctrl or ⌘ with K starts a conversation. Alt with ↑ or ↓ goes through them in the list's order.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      // On a Mac, Ctrl with K belongs to the text field. Nothing is left behind an open dialog.
+      const mod = MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      const plain =
+        !event.shiftKey && !event.altKey && !document.querySelector('[role=dialog], [role=alertdialog]');
+      if (mod && plain && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        void navigate({ to: '/' }).then(() => document.querySelector<HTMLElement>('main textarea')?.focus());
+        return;
+      }
+      const typing = (event.target as HTMLElement).closest('input, textarea, select, [contenteditable]');
+      // In an open menu or list the arrows move through its choices.
+      const choosing = document.querySelector(
+        '[role=menu], [role=listbox], [role=dialog], [role=alertdialog]',
+      );
+      if (!event.altKey || typing || choosing || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp'))
+        return;
+      const order = groupedBy(useStore.getState().threads).flatMap(([, list]) => list);
+      const at = order.findIndex((t) => location.pathname.endsWith(t.id));
+      const next = order[at + (event.key === 'ArrowDown' ? 1 : -1)] ?? (at < 0 ? order[0] : undefined);
+      // Kept from whatever has the focus: on a menu's button, an arrow key would open the menu.
+      event.preventDefault();
+      event.stopPropagation();
+      if (next) void navigate(threadLink(next));
+    };
+    // Heard first, before the element that has the focus.
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [navigate]);
 
   return (
     <nav className="flex w-64 shrink-0 flex-col border-r bg-muted/60 backdrop-blur-xl max-[900px]:w-14">
@@ -111,7 +149,19 @@ export function Sidebar() {
         )}
       </div>
       <div className={`mt-4 min-h-0 flex-1 overflow-auto px-3 pb-2 ${narrow}`}>
-        {grouped.length === 0 && (
+        {!loaded && (
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Reading your conversations"
+            className="flex flex-col gap-2 px-2"
+          >
+            <div className="skeleton h-9" />
+            <div className="skeleton h-9" />
+            <div className="skeleton h-9 w-4/5" />
+          </div>
+        )}
+        {loaded && grouped.length === 0 && (
           <p className="px-2 text-sm text-muted-foreground">Your conversations will be listed here.</p>
         )}
         {grouped.map(([label, list]) => (
@@ -202,6 +252,14 @@ function StatusDot({ thread }: { thread: Thread }) {
   );
 }
 
+const MAC = navigator.platform.startsWith('Mac');
+const MOD = MAC ? '⌘' : 'Ctrl';
+const SHORTCUTS = [
+  [`${MOD} K`, 'New conversation'],
+  ['Alt ↓', 'Next conversation'],
+  ['Alt ↑', 'Previous conversation'],
+] as const;
+
 const THEMES: [Theme, string][] = [
   ['system', 'System'],
   ['light', 'Light'],
@@ -264,6 +322,17 @@ function SettingsMenu() {
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Keyboard</DropdownMenuLabel>
+        {SHORTCUTS.map(([keys, what]) => (
+          <div
+            key={what}
+            className="flex items-center justify-between px-2 py-1 text-sm text-muted-foreground"
+          >
+            {what}
+            <DropdownMenuShortcut>{keys}</DropdownMenuShortcut>
+          </div>
+        ))}
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
           <Link to="/settings">
