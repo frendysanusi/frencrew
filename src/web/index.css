@@ -109,6 +109,16 @@
   color: transparent;
 }
 
+/* A phone's browser zooms into a field whose text is under 16px, and does not zoom back out. */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select,
+  [data-slot="select-trigger"] {
+    font-size: 16px;
+  }
+}
+
 /* Wrapped lines of a list item line up with its text, not its bullet. */
 [data-streamdown="unordered-list"],
 [data-streamdown="ordered-list"] {

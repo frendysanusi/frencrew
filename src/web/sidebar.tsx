@@ -22,10 +22,8 @@ import { SIGN_IN, useSignInStatus } from './signin.tsx';
 import { type Theme, useTheme } from './theme.ts';
 import { threadLink } from './thread.tsx';
 
-// Under this width the sidebar is a rail of icons.
-const narrow = 'max-[900px]:hidden';
 const item =
-  'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground max-[900px]:justify-center';
+  'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground';
 const active = { className: 'bg-accent !text-foreground font-medium' };
 // What is shown in the list, in this order. Everything else is Recent.
 const GROUPS = [
@@ -72,10 +70,14 @@ const favicon = (waiting: boolean) =>
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1f5fe0"/><stop offset="1" stop-color="#6a5ae0"/></linearGradient></defs><rect width="24" height="24" rx="6" fill="url(#g)"/><circle cx="12" cy="7.5" r="2.6" fill="#fff"/><circle cx="7" cy="16" r="2.6" fill="#fff"/><circle cx="17" cy="16" r="2.6" fill="#fff"/>${waiting ? '<circle cx="19" cy="5" r="5" fill="#f59e0b" stroke="#fff" stroke-width="1.5"/>' : ''}</svg>`,
   )}`;
 
-export function Sidebar() {
+// `full`: inside the phone's drawer, where it is shown whole at any width.
+export function Sidebar({ full }: { full?: boolean }) {
   const threads = useStore((s) => s.threads);
   const loaded = useStore((s) => s.loaded);
   const projects = useStore((s) => s.projects);
+  // Under 900px the sidebar is a rail of icons: its words are hidden and its icons centred.
+  const narrow = full ? '' : 'max-[900px]:hidden';
+  const centred = full ? '' : 'max-[900px]:justify-center';
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
@@ -123,17 +125,26 @@ export function Sidebar() {
   }, [navigate]);
 
   return (
-    <nav className="flex w-64 shrink-0 flex-col border-r bg-muted/60 backdrop-blur-xl max-[900px]:w-14">
+    <nav
+      className={
+        full
+          ? 'flex h-full w-full flex-col'
+          : 'flex w-64 shrink-0 flex-col border-r bg-muted/60 backdrop-blur-xl max-[900px]:w-14 max-sm:hidden'
+      }
+    >
       <Link
         to="/"
         title="Home"
-        className="flex items-center gap-2 px-4 pt-4 pb-3 max-[900px]:justify-center max-[900px]:px-0"
+        className={`flex items-center gap-2 px-4 pt-4 pb-3 ${full ? '' : 'max-[900px]:justify-center max-[900px]:px-0'}`}
       >
         <BrandMark />
         <span className={`text-lg font-semibold tracking-tight ${narrow}`}>frencrew</span>
       </Link>
-      <div className="flex flex-col gap-1 px-3 max-[900px]:px-2">
-        <Button asChild className="mb-2 justify-start max-[900px]:justify-center max-[900px]:px-0">
+      <div className={`flex flex-col gap-1 px-3 ${full ? '' : 'max-[900px]:px-2'}`}>
+        <Button
+          asChild
+          className={`mb-2 justify-start ${full ? '' : 'max-[900px]:justify-center max-[900px]:px-0'}`}
+        >
           <Link to="/" title="New conversation">
             <Plus aria-hidden />
             <span className={narrow}>New conversation</span>
@@ -141,7 +152,7 @@ export function Sidebar() {
         </Button>
         {SECTIONS.filter((s) => s.path !== '/settings' && s.path !== '/assistant').map(
           ({ path, label, icon: Icon }) => (
-            <Link key={path} to={path} title={label} className={item} activeProps={active}>
+            <Link key={path} to={path} title={label} className={`${item} ${centred}`} activeProps={active}>
               <Icon size={16} aria-hidden />
               <span className={narrow}>{label}</span>
             </Link>
@@ -182,8 +193,8 @@ export function Sidebar() {
           </section>
         ))}
       </div>
-      <div className="mt-auto border-t p-3 max-[900px]:p-2">
-        <SettingsMenu />
+      <div className={`mt-auto border-t p-3 ${full ? '' : 'max-[900px]:p-2'}`}>
+        <SettingsMenu full={full} />
       </div>
     </nav>
   );
@@ -226,7 +237,7 @@ function ThreadRow({ thread, where, now }: { thread: Thread; where: string; now:
         aria-label={`Delete ${thread.title}`}
         title="Delete"
         onClick={() => remove().catch((error: Error) => toast.error(`Could not delete it: ${error.message}`))}
-        className="absolute top-1/2 right-1 -translate-y-1/2 cursor-pointer rounded-md p-1.5 text-muted-foreground opacity-0 hover:bg-background hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+        className="absolute top-1/2 right-1 -translate-y-1/2 cursor-pointer rounded-md p-1.5 text-muted-foreground opacity-0 hover:bg-background hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
       >
         <Trash2 size={14} />
       </button>
@@ -267,7 +278,8 @@ const THEMES: [Theme, string][] = [
 ];
 
 // Bottom left: the accounts' state at a glance, and the way to Settings.
-function SettingsMenu() {
+function SettingsMenu({ full }: { full?: boolean }) {
+  const narrow = full ? '' : 'max-[900px]:hidden';
   const status = useSignInStatus();
   const { theme, setTheme } = useTheme();
   const said = (cli: Cli) =>
@@ -292,7 +304,7 @@ function SettingsMenu() {
         <button
           type="button"
           title="Settings"
-          className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-accent max-[900px]:justify-center"
+          className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-accent ${full ? '' : 'max-[900px]:justify-center'}`}
         >
           <Settings size={16} aria-hidden />
           <span className={`flex-1 text-left ${narrow}`}>Settings</span>

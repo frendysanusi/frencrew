@@ -35,7 +35,7 @@ export function ProjectsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl p-8">
+    <div className="mx-auto max-w-2xl p-8 max-sm:p-4">
       <h1 className="mb-1 text-2xl font-semibold tracking-tight">Projects</h1>
       <p className="mb-4 text-sm text-muted-foreground">
         A project is a git repo on this computer. Claude works on a copy of it inside a sandbox, and the

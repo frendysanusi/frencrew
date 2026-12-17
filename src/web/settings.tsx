@@ -33,7 +33,7 @@ export function SettingsPage() {
 
   const ready = status?.image === 'ready';
   return (
-    <div className="mx-auto max-w-2xl p-8">
+    <div className="mx-auto max-w-2xl p-8 max-sm:p-4">
       <h1 className="mb-6 text-2xl font-semibold tracking-tight">Settings</h1>
       <h2 className="mb-1 font-medium">Accounts</h2>
       <p className="mb-4 text-sm text-muted-foreground">

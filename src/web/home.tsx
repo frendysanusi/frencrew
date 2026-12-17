@@ -42,10 +42,10 @@ export function HomePage() {
   ] as const;
 
   return (
-    <div className="mx-auto flex min-h-full max-w-3xl flex-col gap-8 px-8 pt-[10vh] pb-12">
+    <div className="mx-auto flex min-h-full max-w-3xl flex-col gap-8 px-8 pt-[10vh] pb-12 max-sm:gap-6 max-sm:px-4 max-sm:pt-6">
       <header className="flex flex-col gap-4">
         <BrandMark className="size-12 rounded-2xl" />
-        <h1 className="text-3xl font-semibold tracking-tight text-balance">
+        <h1 className="text-3xl font-semibold tracking-tight text-balance max-sm:text-2xl">
           {greeting(new Date(now).getHours())}.{' '}
           <span className="text-brand-gradient">What should the crew work on?</span>
         </h1>
