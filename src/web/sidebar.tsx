@@ -103,16 +103,23 @@ export function Sidebar() {
         return;
       }
       const typing = (event.target as HTMLElement).closest('input, textarea, select, [contenteditable]');
-      if (!event.altKey || typing || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+      // In an open menu or list the arrows move through its choices.
+      const choosing = document.querySelector(
+        '[role=menu], [role=listbox], [role=dialog], [role=alertdialog]',
+      );
+      if (!event.altKey || typing || choosing || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp'))
+        return;
       const order = groupedBy(useStore.getState().threads).flatMap(([, list]) => list);
       const at = order.findIndex((t) => location.pathname.endsWith(t.id));
       const next = order[at + (event.key === 'ArrowDown' ? 1 : -1)] ?? (at < 0 ? order[0] : undefined);
-      if (!next) return;
+      // Kept from whatever has the focus: on a menu's button, an arrow key would open the menu.
       event.preventDefault();
-      void navigate(threadLink(next));
+      event.stopPropagation();
+      if (next) void navigate(threadLink(next));
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    // Heard first, before the element that has the focus.
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [navigate]);
 
   return (
