@@ -108,6 +108,20 @@ describe('sign-in API', () => {
     expect(second.status).toBe(200);
   });
 
+  it('survives Docker failing to remove a finished sign-in', async () => {
+    const fake = fakeSandboxes();
+    const call = client(fake.sb);
+    await call('POST', '/api/signin/codex');
+    const { remove } = fake.sb;
+    fake.sb.remove = async () => {
+      throw new Error('docker is down');
+    };
+    fake.finish(0);
+    await new Promise((r) => setTimeout(r, 5));
+    fake.sb.remove = remove;
+    expect((await (await call('GET', '/api/signin')).json()).signingIn).toEqual({ codex: 'done' });
+  });
+
   it('rejects unknown CLIs, empty codes and codes with no sign-in waiting', async () => {
     const call = client(fakeSandboxes().sb);
     expect((await call('POST', '/api/signin/gemini')).status).toBe(404);

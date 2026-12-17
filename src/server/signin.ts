@@ -58,7 +58,7 @@ export function createSignIn(sb: Sandboxes, prefix: string, onSignedIn: () => vo
       logins = undefined;
       if (code === 0) onSignedIn();
       // A cancelled session's container is already gone, and the name may belong to a newer one.
-      if (current()) await sb.remove(name);
+      if (current()) await sb.remove(name).catch(() => {});
     });
 
     return new Promise((resolve, reject) => {

@@ -13,7 +13,7 @@ pnpm install
 pnpm start        # builds the UI and serves it on 127.0.0.1:7420
 ```
 
-Open the login link printed in the terminal. It sets a cookie that every request needs.
+It opens in your browser, logged in. On a computer without a desktop, open the login link printed in the terminal instead. The link sets a cookie that every request needs.
 
 Data is kept in `~/.frencrew/`, readable only by you.
 
