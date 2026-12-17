@@ -246,7 +246,9 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
   return (
     <div
       className={
-        home ? 'flex flex-col gap-4' : 'mx-auto flex h-full max-w-3xl flex-col justify-center gap-4 p-8'
+        home
+          ? 'flex flex-col gap-4'
+          : 'mx-auto flex h-full max-w-3xl flex-col justify-center gap-4 p-8 max-sm:p-4'
       }
     >
       {!home && <h1 className="text-lg font-semibold">{project ? project.name : 'New conversation'}</h1>}
@@ -447,11 +449,11 @@ export function ThreadPage() {
         className={`flex h-full min-w-0 flex-1 flex-col bg-background/70 backdrop-blur-md ${changes ? 'max-lg:hidden' : ''}`}
       >
         <header className="border-b bg-background/50">
-          <div className="mx-auto flex max-w-3xl items-center gap-3 px-6 py-3">
-            <div className="min-w-0 flex-1">
+          <div className="mx-auto flex max-w-3xl items-center gap-3 px-6 py-3 max-sm:flex-wrap max-sm:gap-2 max-sm:px-3 max-sm:py-2">
+            <div className="min-w-0 flex-1 max-sm:basis-full">
               <h1 className="truncate font-semibold">{thread?.title ?? '…'}</h1>
               {thread && (
-                <div className="mt-1 flex items-center gap-1.5 overflow-hidden">
+                <div className="mt-1 flex items-center gap-1.5 overflow-hidden max-sm:overflow-x-auto">
                   <Badge
                     variant="outline"
                     className={`shrink-0 gap-1.5 font-normal ${thread.status === 'needs_you' ? 'border-amber-500/60 text-amber-600 dark:text-amber-400' : thread.status === 'failed' ? 'border-destructive/50 text-destructive' : ''}`}
@@ -567,7 +569,7 @@ export function ThreadPage() {
             }}
             className="flex-1 overflow-auto [scrollbar-gutter:stable_both-edges]"
           >
-            <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6">
+            <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6 max-sm:px-3 max-sm:py-4">
               {!items && (
                 <div
                   role="status"
@@ -587,7 +589,7 @@ export function ThreadPage() {
               ))}
             </div>
           </div>
-          <div className="mx-auto w-full max-w-3xl px-6 pt-2 pb-5">
+          <div className="mx-auto w-full max-w-3xl px-6 pt-2 pb-5 max-sm:px-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
             {working && (
               <div
                 className={`mb-2 flex items-center gap-2 rounded-xl border px-3 py-2 text-sm shadow-xs ${asking ? 'border-amber-500/60 bg-amber-500/10' : 'bg-card/80'}`}

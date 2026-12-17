@@ -77,7 +77,7 @@ export function AutomationsPage() {
 
   const left = listed?.runsLeft ?? MAX_RUNS;
   return (
-    <div className="mx-auto max-w-3xl p-8">
+    <div className="mx-auto max-w-3xl p-8 max-sm:p-4">
       <div className="mb-1 flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold tracking-tight">Automations</h1>
         {!editing && (
@@ -124,7 +124,7 @@ export function AutomationsPage() {
               const project = projects.find((p) => p.id === a.projectId);
               const thread = threads.find((t) => t.id === a.lastRun?.threadId);
               return (
-                <li key={a.id} className="flex items-start gap-3 px-4 py-3">
+                <li key={a.id} className="flex items-start gap-3 px-4 py-3 max-sm:flex-wrap">
                   <Switch
                     checked={a.enabled}
                     disabled={busy}
