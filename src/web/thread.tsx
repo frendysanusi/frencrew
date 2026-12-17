@@ -356,7 +356,8 @@ export const threadLink = (thread: Pick<Thread, 'id' | 'projectId'>) =>
     : ({ to: '/assistant/$threadId', params: { threadId: thread.id } } as const);
 
 // The form that starts a conversation: in the Assistant, or on a branch of a project.
-export function NewThread({ project }: { project?: Project }) {
+// `home`: on the start page, which has a heading of its own around it.
+export function NewThread({ project, home }: { project?: Project; home?: boolean }) {
   const navigate = useNavigate();
   const [branches, setBranches] = useState<Branches | null>(null);
   const [branch, setBranch] = useState('');
@@ -398,8 +399,12 @@ export function NewThread({ project }: { project?: Project }) {
   };
 
   return (
-    <div className="mx-auto flex h-full max-w-3xl flex-col justify-center gap-4 p-8">
-      <h1 className="text-lg font-semibold">{project ? project.name : 'New conversation'}</h1>
+    <div
+      className={
+        home ? 'flex flex-col gap-4' : 'mx-auto flex h-full max-w-3xl flex-col justify-center gap-4 p-8'
+      }
+    >
+      {!home && <h1 className="text-lg font-semibold">{project ? project.name : 'New conversation'}</h1>}
       <p className="text-sm text-muted-foreground">
         {project ? (
           <>
