@@ -38,8 +38,7 @@ export function ProjectsPage() {
     <div className="mx-auto max-w-2xl p-8 max-sm:p-4">
       <h1 className="mb-1 text-2xl font-semibold tracking-tight">Projects</h1>
       <p className="mb-4 text-sm text-muted-foreground">
-        A project is a git repo on this computer. Claude works on a copy of it inside a sandbox, and the
-        folder itself is never changed.
+        A git repo on this computer. Work happens on a copy, and your folder is never changed.
       </p>
       <form onSubmit={add} className="mb-2 flex gap-2">
         <input

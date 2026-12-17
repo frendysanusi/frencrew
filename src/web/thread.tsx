@@ -252,20 +252,12 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
       }
     >
       {!home && <h1 className="text-lg font-semibold">{project ? project.name : 'New conversation'}</h1>}
-      <p className="text-sm text-muted-foreground">
-        {project ? (
-          <>
-            {who} works on a copy of the branch you pick, at its last commit, inside its own sandbox.{' '}
-            <span className="break-all font-mono text-xs">{project.path}</span> is never changed, and files
-            you have not committed are not copied.
-          </>
-        ) : (
-          `${who} works in its own sandbox with an empty workspace.`
-        )}{' '}
-        {harness === 'codex'
-          ? 'Codex cannot ask before it acts there, so it always has full access inside the sandbox.'
-          : 'With Ask first, it asks before it changes or runs anything.'}
-      </p>
+      {project && (
+        <p className="text-sm text-muted-foreground">
+          {who} works on a copy of the branch you pick, at its last commit. Files you have not committed are
+          not copied.
+        </p>
+      )}
       {branchError && <p className="text-sm text-destructive">{branchError}</p>}
       {empty && (
         <p className="text-sm text-destructive">

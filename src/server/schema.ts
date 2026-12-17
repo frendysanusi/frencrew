@@ -113,9 +113,11 @@ export const events = sqliteTable(
 );
 
 // A folder of the user's own skills. `scope` is what a skill found in it starts with.
+// `source`: the GitHub repo it was downloaded from, `owner/repo` or `owner/repo@ref`.
 export const skillFolders = sqliteTable('skill_folders', {
   id: text('id').primaryKey(),
   path: text('path').notNull().unique(),
+  source: text('source'),
   scope: text('scope', { enum: ['all', 'off'] })
     .notNull()
     .default('all'),

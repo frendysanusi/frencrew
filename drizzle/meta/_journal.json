@@ -50,6 +50,13 @@
       "when": 1797484765600,
       "tag": "0006_automations",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797495671151,
+      "tag": "0007_skill_source",
+      "breakpoints": true
     }
   ]
 }

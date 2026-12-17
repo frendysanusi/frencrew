@@ -1,0 +1,1 @@
+ALTER TABLE `skill_folders` ADD `source` text;

@@ -25,8 +25,13 @@ export class ProjectError extends Error {
 // frencrew only reads a repo, except to add a branch you asked for (`bring`). Hooks and the programs
 // a repo's config can name stay off, no lock or index refresh is written, and git fetches nothing
 // that is missing.
-const GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
-const ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
+export const GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+export const ENV = {
+  ...process.env,
+  GIT_OPTIONAL_LOCKS: '0',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_NO_LAZY_FETCH: '1',
+};
 const short = (ref: string) => ref.replace(/^refs\/heads\//, '');
 const args = (path: string, rest: string[]) => ['-C', path, ...GIT, ...rest];
 

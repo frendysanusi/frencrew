@@ -37,8 +37,7 @@ export function SettingsPage() {
       <h1 className="mb-6 text-2xl font-semibold tracking-tight">Settings</h1>
       <h2 className="mb-1 font-medium">Accounts</h2>
       <p className="mb-4 text-sm text-muted-foreground">
-        frencrew uses your own Claude and ChatGPT accounts. Each one signs in inside a sandbox, and frencrew
-        never sees your login.
+        Your own Claude and ChatGPT accounts. frencrew never sees your login.
       </p>
       {!ready && status && status.image !== 'failed' && (
         <p className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
@@ -89,9 +88,7 @@ export function SettingsPage() {
         })}
       </ul>
       <h2 className="mt-10 mb-1 font-medium">Appearance</h2>
-      <p className="mb-4 text-sm text-muted-foreground">
-        How frencrew looks in this browser. System follows your computer's light or dark setting.
-      </p>
+      <p className="mb-4 text-sm text-muted-foreground">System follows your computer's setting.</p>
       <div
         role="radiogroup"
         aria-label="Theme"
