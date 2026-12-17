@@ -85,13 +85,17 @@ export function Sidebar() {
 
   return (
     <nav className="flex w-64 shrink-0 flex-col border-r bg-muted/60 backdrop-blur-xl max-[900px]:w-14">
-      <div className="flex items-center gap-2 px-4 pt-4 pb-3 max-[900px]:justify-center max-[900px]:px-0">
+      <Link
+        to="/"
+        title="Home"
+        className="flex items-center gap-2 px-4 pt-4 pb-3 max-[900px]:justify-center max-[900px]:px-0"
+      >
         <BrandMark />
         <span className={`text-lg font-semibold tracking-tight ${narrow}`}>frencrew</span>
-      </div>
+      </Link>
       <div className="flex flex-col gap-1 px-3 max-[900px]:px-2">
         <Button asChild className="mb-2 justify-start max-[900px]:justify-center max-[900px]:px-0">
-          <Link to="/assistant" title="New conversation">
+          <Link to="/" title="New conversation">
             <Plus aria-hidden />
             <span className={narrow}>New conversation</span>
           </Link>
@@ -146,7 +150,7 @@ function ThreadRow({ thread, where, now }: { thread: Thread; where: string; now:
     if (!sure) return;
     await api('DELETE', `/api/threads/${thread.id}`);
     // Only away from the conversation that is gone.
-    if (location.pathname.endsWith(thread.id)) await navigate({ to: '/assistant' });
+    if (location.pathname.endsWith(thread.id)) await navigate({ to: '/' });
   };
   return (
     <div className="group relative">

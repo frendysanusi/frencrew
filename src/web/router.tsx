@@ -1,6 +1,7 @@
-import { createRootRoute, createRoute, createRouter, redirect } from '@tanstack/react-router';
+import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import type { JSX } from 'react';
 import { AutomationsPage } from './automations.tsx';
+import { HomePage } from './home.tsx';
 import { EmptyState, Layout } from './layout.tsx';
 import { ProjectPage, ProjectsPage } from './projects.tsx';
 import { SECTIONS, type Section } from './sections.ts';
@@ -19,9 +20,7 @@ const rootRoute = createRootRoute({ component: Layout });
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  beforeLoad: () => {
-    throw redirect({ to: '/inbox' });
-  },
+  component: HomePage,
 });
 
 const sectionRoutes = SECTIONS.map((section) =>
