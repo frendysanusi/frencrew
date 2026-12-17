@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { Project, ServerMessage, Thread, ThreadDetail, TimelineItem } from '../shared/types.ts';
+import { announce } from './notify.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -110,6 +111,10 @@ export const useStore = create<Store>((set, get) => ({
       'threadId' in message ? message.threadId : message.type === 'thread' ? message.thread.id : '';
     if (loading.has(threadId)) stale.add(threadId);
     if (message.type === 'thread') {
+      announce(
+        get().threads.find((t) => t.id === message.thread.id),
+        message.thread,
+      );
       set((s) => ({ threads: newestFirst(upsert(s.threads, message.thread)) }));
     } else if (message.type === 'thread_deleted') {
       set((s) => ({

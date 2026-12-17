@@ -1,8 +1,10 @@
 import { LoaderCircle, Monitor, Moon, Sun } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button.tsx';
+import { Switch } from '@/components/ui/switch.tsx';
 import type { Cli, SignInStatus } from '../shared/types.ts';
 import { api } from './client.ts';
+import { useNotify } from './notify.ts';
 import { primary, SIGN_IN, SignInDialog, secondary } from './signin.tsx';
 import { SkillsSection } from './skills.tsx';
 import { useTheme } from './theme.ts';
@@ -19,6 +21,7 @@ export function SettingsPage() {
   const [error, setError] = useState('');
   const [active, setActive] = useState<Cli | null>(null);
   const { theme, setTheme } = useTheme();
+  const notify = useNotify();
 
   const load = useCallback(() => {
     api<SignInStatus>('GET', '/api/signin').then(setStatus, (e: Error) => setError(e.message));
@@ -108,6 +111,25 @@ export function SettingsPage() {
             {label}
           </Button>
         ))}
+      </div>
+      <h2 className="mt-10 mb-1 font-medium">Notifications</h2>
+      <p className="mb-4 text-sm text-muted-foreground">
+        {notify.permission === 'unsupported'
+          ? 'This browser has no notifications.'
+          : notify.permission === 'denied'
+            ? "Blocked for this site. Allow notifications in the browser's site settings, then switch this on."
+            : 'Shown while frencrew is open in a tab.'}
+      </p>
+      <div className="flex items-center gap-3 text-sm">
+        <Switch
+          id="notify"
+          checked={notify.on}
+          disabled={notify.permission === 'unsupported'}
+          onCheckedChange={(on) => void notify.setOn(on)}
+        />
+        <label htmlFor="notify" className="cursor-pointer">
+          Tell me when a conversation needs me, finishes or fails
+        </label>
       </div>
       <SkillsSection />
       {active && (
