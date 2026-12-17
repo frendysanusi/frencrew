@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Thread } from '../src/shared/types.ts';
 import { useStore } from '../src/web/client.ts';
+import { news } from '../src/web/notify.ts';
 
 const thread = (id: string): Thread => ({
   id,
@@ -78,5 +79,27 @@ describe('store', () => {
     await http.answer(200, [thread('new')]);
     await loading;
     expect(useStore.getState().threads.map((t) => t.id)).toEqual(['new']);
+  });
+
+  it('has news when a conversation needs the user or its work ended, and not otherwise', () => {
+    const was = (status: Thread['status'], more: Partial<Thread> = {}) => ({
+      ...thread('a'),
+      status,
+      ...more,
+    });
+    expect(news(was('working'), was('needs_you'))).toEqual({ title: 'a', body: 'Needs your answer.' });
+    expect(news(was('working'), was('done'))).toEqual({ title: 'a', body: 'Finished.' });
+    expect(news(was('working'), was('done', { report: 'Two links are broken.' }))?.body).toBe(
+      'Two links are broken.',
+    );
+    expect(news(was('working'), was('failed'))?.body).toBe('Failed.');
+    // A run that found nothing put itself away.
+    expect(news(was('working'), was('done', { archived: true }))).toBeNull();
+    // Read, renamed or archived: the status is the same.
+    expect(news(was('done'), was('done', { unread: false }))).toBeNull();
+    expect(news(was('done'), was('working'))).toBeNull();
+    expect(news(was('needs_you'), was('working'))).toBeNull();
+    // Seen for the first time, as when the page loads.
+    expect(news(undefined, was('done'))).toBeNull();
   });
 });

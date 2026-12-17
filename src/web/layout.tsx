@@ -1,13 +1,16 @@
-import { Link, Outlet, useLocation } from '@tanstack/react-router';
+import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { type LucideIcon, Menu, Plus } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button.tsx';
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet.tsx';
 import { Toaster } from '@/components/ui/sonner.tsx';
 import { TooltipProvider } from '@/components/ui/tooltip.tsx';
+import type { Thread } from '../shared/types.ts';
 import { connect } from './client.ts';
 import { ConfirmHost } from './confirm.tsx';
+import { OPEN } from './notify.ts';
 import { BrandMark, Sidebar } from './sidebar.tsx';
+import { threadLink } from './thread.tsx';
 
 export function Layout() {
   useEffect(connect, []);
@@ -16,6 +19,13 @@ export function Layout() {
   const { pathname } = useLocation();
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the page changes
   useEffect(() => setDrawer(false), [pathname]);
+  // A click on a notification opens its conversation.
+  const navigate = useNavigate();
+  useEffect(() => {
+    const open = (event: Event) => void navigate(threadLink((event as CustomEvent<Thread>).detail));
+    window.addEventListener(OPEN, open);
+    return () => window.removeEventListener(OPEN, open);
+  }, [navigate]);
   return (
     <TooltipProvider>
       <div className="flex h-dvh max-sm:flex-col">
