@@ -1,6 +1,7 @@
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Plus, Settings, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button.tsx';
 import {
   DropdownMenu,
@@ -174,7 +175,7 @@ function ThreadRow({ thread, where, now }: { thread: Thread; where: string; now:
         type="button"
         aria-label={`Delete ${thread.title}`}
         title="Delete"
-        onClick={() => remove().catch(() => {})}
+        onClick={() => remove().catch((error: Error) => toast.error(`Could not delete it: ${error.message}`))}
         className="absolute top-1/2 right-1 -translate-y-1/2 cursor-pointer rounded-md p-1.5 text-muted-foreground opacity-0 hover:bg-background hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
       >
         <Trash2 size={14} />
