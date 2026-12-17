@@ -341,9 +341,7 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
           className={`${field} resize-y`}
         />
       </label>
-      {error && (
-        <p className="text-destructive">{error}</p>
-      )}
+      {error && <p className="text-destructive">{error}</p>}
       <div className="flex items-center justify-end gap-2">
         <Button
           type="button"
