@@ -1,9 +1,11 @@
 import { Link } from '@tanstack/react-router';
-import { Pencil, Play, Trash2 } from 'lucide-react';
+import { Clock, Pencil, Play, Trash2 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { Switch } from '@/components/ui/switch.tsx';
 import type { Automation, Automations, Branches } from '../shared/types.ts';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
+import { Empty } from './layout.tsx';
 import { PICKED, type Picked, SettingsPickers, settle } from './pickers.tsx';
 import { primary, SignInCard, secondary } from './signin.tsx';
 import { threadLink, useThreadOptions } from './thread.tsx';
@@ -19,7 +21,7 @@ const DAYS = [
   [0, 'Sun'],
 ] as const;
 const MAX_RUNS = 20;
-const input = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
+const input = 'rounded-lg border border-input bg-background/60 px-3 py-2 text-sm';
 const icon =
   'shrink-0 cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50';
 const STATUS = { working: 'working', needs_you: 'needs you', done: 'done', failed: 'failed' };
@@ -77,7 +79,7 @@ export function AutomationsPage() {
   return (
     <div className="mx-auto max-w-3xl p-8">
       <div className="mb-1 flex items-center justify-between gap-4">
-        <h1 className="text-lg font-semibold">Automations</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Automations</h1>
         {!editing && (
           <button type="button" className={primary} onClick={() => setEditing('new')}>
             New automation
@@ -100,9 +102,15 @@ export function AutomationsPage() {
       )}
       {(error || loadError) && <p className="mb-2 text-sm text-destructive">{error || loadError}</p>}
       {listed && listed.automations.length === 0 && !editing && (
-        <p className="mt-6 text-sm text-muted-foreground">
-          No automations yet. Make one for something you ask for regularly.
-        </p>
+        <Empty
+          icon={Clock}
+          title="No automations yet"
+          text="Make one for something you ask for regularly: a morning summary, a weekly check of a repo."
+        >
+          <button type="button" className={primary} onClick={() => setEditing('new')}>
+            New automation
+          </button>
+        </Empty>
       )}
       {listed && listed.automations.length > 0 && (
         <>
@@ -111,21 +119,20 @@ export function AutomationsPage() {
               ? `${left} of ${MAX_RUNS} runs left today, over all automations.`
               : `All ${MAX_RUNS} runs for today are used. Runs start again tomorrow.`}
           </p>
-          <ul className="divide-y divide-border rounded-md border border-border">
+          <ul className="divide-y overflow-hidden rounded-xl border bg-card/80 shadow-xs">
             {listed.automations.map((a) => {
               const project = projects.find((p) => p.id === a.projectId);
               const thread = threads.find((t) => t.id === a.lastRun?.threadId);
               return (
                 <li key={a.id} className="flex items-start gap-3 px-4 py-3">
-                  <input
-                    type="checkbox"
+                  <Switch
                     checked={a.enabled}
                     disabled={busy}
                     aria-label={`${a.name}: on`}
                     title={a.enabled ? 'On. Click to pause it.' : 'Off. Click to turn it on.'}
-                    className="mt-1 size-4 shrink-0 cursor-pointer accent-primary disabled:cursor-not-allowed"
-                    onChange={(e) =>
-                      run(() => api('PATCH', `/api/automations/${a.id}`, { enabled: e.target.checked }))
+                    className="mt-0.5 shrink-0 cursor-pointer"
+                    onCheckedChange={(enabled) =>
+                      run(() => api('PATCH', `/api/automations/${a.id}`, { enabled }))
                     }
                   />
                   <div className={`min-w-0 flex-1 ${a.enabled ? '' : 'opacity-60'}`}>
@@ -275,7 +282,7 @@ function AutomationForm({ automation, onDone }: { automation?: Automation; onDon
 
   const ready = options && name.trim() && message.trim() && days.length > 0 && time && (!projectId || branch);
   return (
-    <form onSubmit={save} className="mb-6 flex flex-col gap-4 rounded-md border border-border p-4">
+    <form onSubmit={save} className="mb-6 flex flex-col gap-4 rounded-xl border bg-card/80 p-5 shadow-xs">
       <div className="text-sm font-medium">{automation ? `Edit ${automation.name}` : 'New automation'}</div>
       <label className="flex flex-col gap-1.5 text-sm font-medium">
         Name
