@@ -1,8 +1,10 @@
 import { Link, useParams } from '@tanstack/react-router';
-import { Trash2 } from 'lucide-react';
+import { FolderGit2, Trash2 } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
+import { Empty } from './layout.tsx';
+import { primary } from './signin.tsx';
 import { NewThread } from './thread.tsx';
 
 export function ProjectsPage() {
@@ -34,7 +36,7 @@ export function ProjectsPage() {
 
   return (
     <div className="mx-auto max-w-2xl p-8">
-      <h1 className="mb-1 text-lg font-semibold">Projects</h1>
+      <h1 className="mb-1 text-2xl font-semibold tracking-tight">Projects</h1>
       <p className="mb-4 text-sm text-muted-foreground">
         A project is a git repo on this computer. Claude works on a copy of it inside a sandbox, and the
         folder itself is never changed.
@@ -43,23 +45,23 @@ export function ProjectsPage() {
         <input
           aria-label="Folder of the git repo"
           placeholder="/home/you/code/my-repo"
-          className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
+          className="min-w-0 flex-1 rounded-lg border border-input bg-card/80 px-3 py-2 font-mono text-sm"
           value={path}
           onChange={(e) => setPath(e.target.value)}
         />
-        <button
-          type="submit"
-          disabled={busy || !path.trim()}
-          className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
-        >
+        <button type="submit" disabled={busy || !path.trim()} className={primary}>
           Add project
         </button>
       </form>
       {error && <p className="mb-2 text-sm text-destructive">{error}</p>}
       {projects.length === 0 ? (
-        <p className="mt-6 text-sm text-muted-foreground">No projects yet. Add one by its folder.</p>
+        <Empty
+          icon={FolderGit2}
+          title="No projects yet"
+          text="Add a git repo by its folder above. Conversations in it work on a copy, and your folder is never changed."
+        />
       ) : (
-        <ul className="mt-4 divide-y divide-border rounded-md border border-border">
+        <ul className="mt-4 divide-y overflow-hidden rounded-xl border bg-card/80 shadow-xs">
           {projects.map((project) => {
             const count = threads.filter((t) => t.projectId === project.id).length;
             return (

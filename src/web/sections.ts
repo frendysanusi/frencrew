@@ -13,7 +13,7 @@ export const SECTIONS: Section[] = [
     path: '/inbox',
     label: 'Inbox',
     icon: Inbox,
-    empty: { title: 'Nothing here yet', text: 'Automation results will show up here.' },
+    empty: { title: 'Nothing here yet', text: 'What your automations find will show up here.' },
   },
   {
     path: '/projects',

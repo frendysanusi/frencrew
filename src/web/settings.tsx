@@ -34,7 +34,7 @@ export function SettingsPage() {
   const ready = status?.image === 'ready';
   return (
     <div className="mx-auto max-w-2xl p-8">
-      <h1 className="mb-6 text-lg font-semibold">Settings</h1>
+      <h1 className="mb-6 text-2xl font-semibold tracking-tight">Settings</h1>
       <h2 className="mb-1 font-medium">Accounts</h2>
       <p className="mb-4 text-sm text-muted-foreground">
         frencrew uses your own Claude and ChatGPT accounts. Each one signs in inside a sandbox, and frencrew
@@ -52,7 +52,7 @@ export function SettingsPage() {
         </p>
       )}
       {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
-      <ul className="divide-y divide-border rounded-md border border-border">
+      <ul className="divide-y overflow-hidden rounded-xl border bg-card/80 shadow-xs">
         {CLIS.map((cli) => {
           const signedIn = ready && status[cli];
           return (
@@ -92,7 +92,11 @@ export function SettingsPage() {
       <p className="mb-4 text-sm text-muted-foreground">
         How frencrew looks in this browser. System follows your computer's light or dark setting.
       </p>
-      <div role="radiogroup" aria-label="Theme" className="inline-flex gap-1 rounded-lg border p-1">
+      <div
+        role="radiogroup"
+        aria-label="Theme"
+        className="inline-flex gap-1 rounded-lg border bg-card/80 p-1 shadow-xs"
+      >
         {THEMES.map(([value, label, Icon]) => (
           <Button
             key={value}

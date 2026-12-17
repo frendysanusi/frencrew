@@ -1,5 +1,6 @@
 import { Check, ExternalLink, LoaderCircle } from 'lucide-react';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { buttonVariants } from '@/components/ui/button.tsx';
 import type { Cli, SignInStart, SignInStatus } from '../shared/types.ts';
 import { api } from './client.ts';
 
@@ -16,10 +17,9 @@ export const SIGN_IN: Record<Cli, { label: string; about: string; site: string }
   },
 };
 
-export const primary =
-  'cursor-pointer rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50';
-export const secondary =
-  'cursor-pointer rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50';
+// The look of the shared Button, for plain buttons and links that are not one yet.
+export const primary = `${buttonVariants()} cursor-pointer disabled:cursor-not-allowed`;
+export const secondary = `${buttonVariants({ variant: 'outline' })} cursor-pointer disabled:cursor-not-allowed`;
 
 const Waiting = ({ children }: { children: string }) => (
   <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -233,7 +233,7 @@ export function SignInDialog({ cli, onClose }: { cli: Cli; onClose: () => void }
 export function SignInCard({ onClose }: { onClose: () => void }) {
   const [cli, setCli] = useState<Cli | null>(null);
   return (
-    <div className="rounded-md border border-border p-4">
+    <div className="rounded-xl border bg-card/80 p-4 shadow-xs">
       <div className="text-sm font-medium">Sign in to start</div>
       <p className="mt-1 text-sm text-muted-foreground">
         frencrew uses your own Claude or ChatGPT account. Sign in to one of them, or both. Each signs in

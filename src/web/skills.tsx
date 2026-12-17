@@ -115,7 +115,7 @@ export function SkillsSection() {
   };
   return (
     <section aria-label="Skills" className="mt-10">
-      <h2 className="mb-1 font-medium">Skills</h2>
+      <h2 className="mt-10 mb-1 font-medium">Skills</h2>
       <p className="mb-4 text-sm text-muted-foreground">
         Your own skills, from folders on this computer. Choose where each one applies: a skill for work can
         stay out of your personal projects. A change takes effect the next time a conversation's sandbox
@@ -147,8 +147,8 @@ export function SkillsSection() {
         </p>
       )}
       {folders?.map((folder) => (
-        <div key={folder.id} className="mb-4 rounded-md border border-border">
-          <div className="flex items-center gap-3 border-b border-border bg-muted px-4 py-2">
+        <div key={folder.id} className="mb-4 overflow-hidden rounded-xl border bg-card/80 shadow-xs">
+          <div className="flex items-center gap-3 border-b bg-muted/60 px-4 py-2">
             <span className="min-w-0 flex-1 truncate font-mono text-xs" title={folder.path}>
               {folder.path}
             </span>
