@@ -18,8 +18,10 @@ export const SIGN_IN: Record<Cli, { label: string; about: string; site: string }
 };
 
 // The look of the shared Button, for plain buttons and links that are not one yet.
-export const primary = `${buttonVariants()} cursor-pointer disabled:cursor-not-allowed`;
-export const secondary = `${buttonVariants({ variant: 'outline' })} cursor-pointer disabled:cursor-not-allowed`;
+// A disabled one still takes the pointer, so its title can say why it is disabled.
+const reason = 'cursor-pointer disabled:pointer-events-auto disabled:cursor-not-allowed';
+export const primary = `${buttonVariants()} ${reason}`;
+export const secondary = `${buttonVariants({ variant: 'outline' })} ${reason}`;
 
 const Waiting = ({ children }: { children: string }) => (
   <p className="flex items-center gap-2 text-sm text-muted-foreground">

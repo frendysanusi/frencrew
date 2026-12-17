@@ -93,7 +93,11 @@ export function Sidebar() {
   // Ctrl or ⌘ with K starts a conversation. Alt with ↑ or ↓ goes through them in the list's order.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      // On a Mac, Ctrl with K belongs to the text field. Nothing is left behind an open dialog.
+      const mod = MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      const plain =
+        !event.shiftKey && !event.altKey && !document.querySelector('[role=dialog], [role=alertdialog]');
+      if (mod && plain && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         void navigate({ to: '/' }).then(() => document.querySelector<HTMLElement>('main textarea')?.focus());
         return;
@@ -241,7 +245,8 @@ function StatusDot({ thread }: { thread: Thread }) {
   );
 }
 
-const MOD = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl';
+const MAC = navigator.platform.startsWith('Mac');
+const MOD = MAC ? '⌘' : 'Ctrl';
 const SHORTCUTS = [
   [`${MOD} K`, 'New conversation'],
   ['Alt ↓', 'Next conversation'],

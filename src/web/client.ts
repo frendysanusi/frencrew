@@ -37,7 +37,7 @@ export async function upload(file: File): Promise<string> {
 
 type Store = {
   threads: Thread[];
-  // Whether the list of threads has been read at least once.
+  // Whether reading the list of threads has been tried at least once.
   loaded: boolean;
   projects: Project[];
   // Timelines of the threads opened so far. `null` means the thread is gone.
@@ -71,9 +71,11 @@ export const useStore = create<Store>((set, get) => ({
   async loadThreads() {
     listLoading = true;
     try {
-      set({ threads: await api<Thread[]>('GET', '/api/threads'), loaded: true });
+      set({ threads: await api<Thread[]>('GET', '/api/threads') });
     } finally {
       listLoading = false;
+      // Also when it failed: the list is then what arrives over the socket, not a page that waits forever.
+      set({ loaded: true });
     }
     if (listStale) {
       listStale = false;

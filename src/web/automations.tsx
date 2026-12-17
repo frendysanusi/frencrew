@@ -227,7 +227,8 @@ function AutomationForm({ automation, onDone }: { automation?: Automation; onDon
       ? {
           model: `${automation.harness}:${automation.model}`,
           effort: automation.effort ?? '',
-          approvals: automation.approvals,
+          // One saved before Ask first was ruled out is changed to Auto, which is what the server takes.
+          approvals: (automation.approvals as string) === 'ask' ? 'auto' : automation.approvals,
           files: automation.files,
           network: automation.network,
         }
