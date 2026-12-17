@@ -63,7 +63,7 @@ describe('automations', () => {
 
     expect(t.started).toEqual([
       expect.objectContaining({
-        text: 'Anything new?',
+        text: 'Anything new?\n\nWhen you are done, finish with the report skill.',
         title: 'Morning check',
         automationId: body.id,
         harness: 'claude',

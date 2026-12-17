@@ -84,6 +84,9 @@ export const threads = sqliteTable('threads', {
     .default('ask'),
   // Changed since it was last opened.
   unread: integer('unread', { mode: 'boolean' }).notNull().default(false),
+  // An automation run's result in one line, and whether the run was put away.
+  report: text('report'),
+  archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
   // The CLI's own session id, used to resume.
   sessionId: text('session_id'),
   // The project branch the thread's clone started from. Null outside Projects.

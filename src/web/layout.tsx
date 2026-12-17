@@ -7,9 +7,7 @@ import { Toaster } from '@/components/ui/sonner.tsx';
 import { TooltipProvider } from '@/components/ui/tooltip.tsx';
 import { connect } from './client.ts';
 import { ConfirmHost } from './confirm.tsx';
-import type { Section } from './sections.ts';
 import { BrandMark, Sidebar } from './sidebar.tsx';
-import { primary } from './signin.tsx';
 
 export function Layout() {
   useEffect(connect, []);
@@ -74,20 +72,6 @@ export function Empty(props: { icon: LucideIcon; title: string; text: string; ch
       <h2 className="text-lg font-semibold">{props.title}</h2>
       <p className="max-w-sm text-sm text-muted-foreground">{props.text}</p>
       {props.children && <div className="mt-3">{props.children}</div>}
-    </div>
-  );
-}
-
-export function EmptyState({ section }: { section: Section }) {
-  return (
-    <div className="flex h-full flex-col justify-center">
-      <Empty icon={section.icon} title={section.empty?.title ?? ''} text={section.empty?.text ?? ''}>
-        {section.path === '/inbox' && (
-          <Link to="/automations" className={primary}>
-            Set up an automation
-          </Link>
-        )}
-      </Empty>
     </div>
   );
 }

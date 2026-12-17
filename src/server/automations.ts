@@ -9,6 +9,8 @@ import { ThreadError, type Threads, VALUE } from './threads.ts';
 const { automations, automationRuns, projects } = schema;
 // The most runs that may start in a day, over all automations.
 export const MAX_RUNS = 20;
+// Added to a run's message, so that it ends by saying whether it found something.
+export const REPORT = 'When you are done, finish with the report skill.';
 const MAX_MESSAGE = 100_000;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const CAPPED = `All ${MAX_RUNS} automation runs for today are used.`;
@@ -184,7 +186,7 @@ export function createAutomations({ db, threads, now = () => new Date(), tickMs 
       db.update(automationRuns).set(values).where(eq(automationRuns.id, id)).returning().get();
     try {
       const thread = await threads.create({
-        text: row.message,
+        text: `${row.message}\n\n${REPORT}`,
         title: row.name,
         automationId: row.id,
         harness: row.harness,
