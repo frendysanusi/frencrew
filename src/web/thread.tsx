@@ -568,6 +568,19 @@ export function ThreadPage() {
             className="flex-1 overflow-auto [scrollbar-gutter:stable_both-edges]"
           >
             <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6">
+              {!items && (
+                <div
+                  role="status"
+                  aria-busy="true"
+                  aria-label="Reading the conversation"
+                  className="flex flex-col gap-4"
+                >
+                  <div className="skeleton ml-auto h-14 w-2/3" />
+                  <div className="skeleton h-9 w-full" />
+                  <div className="skeleton h-4 w-5/6" />
+                  <div className="skeleton h-4 w-3/5" />
+                </div>
+              )}
               <Timeline items={items ?? []} threadId={threadId} />
               {items?.filter(queued).map((item) => (
                 <Item key={item.id} item={item} threadId={threadId} />

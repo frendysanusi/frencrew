@@ -81,7 +81,7 @@ function ToolCard({ item, threadId, requests }: { item: Tool; threadId: string; 
   return (
     <div
       data-tool
-      className={`overflow-hidden rounded-xl border bg-card/80 text-sm shadow-xs [[data-tool]+&]:-mt-2 ${open.length ? 'border-amber-500/60' : ''}`}
+      className={`arrive overflow-hidden rounded-xl border bg-card/80 text-sm shadow-xs [[data-tool]+&]:-mt-2 ${open.length ? 'border-amber-500/60' : ''}`}
     >
       <details className="group">
         <summary className="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 [&::-webkit-details-marker]:hidden">
@@ -297,7 +297,7 @@ export function Item({ item, threadId }: { item: TimelineItem; threadId: string 
       );
     case 'user':
       return (
-        <div className="mt-4 ml-auto flex max-w-[85%] flex-col items-end gap-1 first:mt-0">
+        <div className="arrive mt-4 ml-auto flex max-w-[85%] flex-col items-end gap-1 first:mt-0">
           <div
             className={`max-w-full whitespace-pre-wrap wrap-anywhere rounded-2xl rounded-br-md border border-primary/20 bg-primary/15 px-4 py-2.5 text-sm leading-relaxed ${item.state ? 'opacity-60' : ''}`}
           >
@@ -318,7 +318,7 @@ export function Item({ item, threadId }: { item: TimelineItem; threadId: string 
       );
     case 'assistant':
       return (
-        <div className="text-sm leading-relaxed">
+        <div className="arrive text-sm leading-relaxed">
           <Streamdown>{item.text}</Streamdown>
         </div>
       );
