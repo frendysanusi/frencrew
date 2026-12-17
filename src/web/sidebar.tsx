@@ -31,11 +31,16 @@ const GROUPS = [
   ['working', 'Working'],
 ] as const;
 
+// The conversations a list shows. A finished automation run is in the Inbox instead, and an
+// archived conversation nowhere else.
+export const listed = (threads: Thread[]) =>
+  threads.filter((t) => !t.archived && !(t.automationId && (t.status === 'done' || t.status === 'failed')));
+
 // The conversations as the list shows them: by what needs the user first, then newest first.
 const groupedBy = (threads: Thread[]) =>
   [
-    ...GROUPS.map(([status, label]) => [label, threads.filter((t) => t.status === status)] as const),
-    ['Recent', threads.filter((t) => t.status === 'done' || t.status === 'failed')] as const,
+    ...GROUPS.map(([status, label]) => [label, listed(threads).filter((t) => t.status === status)] as const),
+    ['Recent', listed(threads).filter((t) => t.status === 'done' || t.status === 'failed')] as const,
   ].filter(([, list]) => list.length > 0);
 
 // The app's mark: three agents working as one crew.
@@ -91,6 +96,7 @@ export function Sidebar({ full }: { full?: boolean }) {
   }, [waiting]);
 
   const grouped = groupedBy(threads);
+  const results = threads.filter((t) => t.automationId && t.unread && !t.archived && t.status !== 'working');
   const navigate = useNavigate();
   // Ctrl or ⌘ with K starts a conversation. Alt with ↑ or ↓ goes through them in the list's order.
   useEffect(() => {
@@ -155,6 +161,14 @@ export function Sidebar({ full }: { full?: boolean }) {
             <Link key={path} to={path} title={label} className={`${item} ${centred}`} activeProps={active}>
               <Icon size={16} aria-hidden />
               <span className={narrow}>{label}</span>
+              {path === '/inbox' && results.length > 0 && (
+                <span
+                  className={`ml-auto rounded-full bg-primary px-1.5 text-xs font-medium text-primary-foreground ${narrow}`}
+                  title={`${results.length} unread`}
+                >
+                  {results.length}
+                </span>
+              )}
             </Link>
           ),
         )}

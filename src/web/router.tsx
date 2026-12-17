@@ -2,15 +2,17 @@ import { createRootRoute, createRoute, createRouter } from '@tanstack/react-rout
 import type { JSX } from 'react';
 import { AutomationsPage } from './automations.tsx';
 import { HomePage } from './home.tsx';
-import { EmptyState, Layout } from './layout.tsx';
+import { InboxPage } from './inbox.tsx';
+import { Layout } from './layout.tsx';
 import { ProjectPage, ProjectsPage } from './projects.tsx';
 import { SECTIONS, type Section } from './sections.ts';
 import { SettingsPage } from './settings.tsx';
 import { AssistantPage, ThreadPage } from './thread.tsx';
 
-const PAGES: Partial<Record<Section['path'], () => JSX.Element>> = {
+const PAGES: Record<Section['path'], () => JSX.Element> = {
   '/assistant': AssistantPage,
   '/automations': AutomationsPage,
+  '/inbox': InboxPage,
   '/projects': ProjectsPage,
   '/settings': SettingsPage,
 };
@@ -27,7 +29,7 @@ const sectionRoutes = SECTIONS.map((section) =>
   createRoute({
     getParentRoute: () => rootRoute,
     path: section.path,
-    component: PAGES[section.path] ?? (() => <EmptyState section={section} />),
+    component: PAGES[section.path],
   }),
 );
 

@@ -3,7 +3,7 @@ import { ArrowRight, Check } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Thread } from '../shared/types.ts';
 import { useStore } from './client.ts';
-import { ago, BrandMark } from './sidebar.tsx';
+import { ago, BrandMark, listed } from './sidebar.tsx';
 import { useSignInStatus } from './signin.tsx';
 import { NewThread, threadLink } from './thread.tsx';
 
@@ -23,10 +23,10 @@ export function HomePage() {
     return () => clearInterval(timer);
   }, []);
 
-  const waiting = threads.filter((t) => t.status === 'needs_you');
+  const waiting = listed(threads).filter((t) => t.status === 'needs_you');
   // The narrow sidebar has no list, so every conversation can be reached from here.
   const [all, setAll] = useState(false);
-  const others = threads.filter((t) => t.status !== 'needs_you');
+  const others = listed(threads).filter((t) => t.status !== 'needs_you');
   const recent = all ? others : others.slice(0, 4);
   const where = (thread: Thread) => projects.find((p) => p.id === thread.projectId)?.name ?? 'Assistant';
   const signedIn = !!status && (status.claude || status.codex);

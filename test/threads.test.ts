@@ -13,7 +13,7 @@ import { ProjectError } from '../src/server/projects.ts';
 import type { Sandboxes } from '../src/server/sandbox.ts';
 import { automations, projects } from '../src/server/schema.ts';
 import { createApp, startServer } from '../src/server/server.ts';
-import { createThreads, fileName, terminalSize } from '../src/server/threads.ts';
+import { createThreads, fileName, reported, terminalSize } from '../src/server/threads.ts';
 import { finish, newTurn, translate } from '../src/server/translate.ts';
 import type { ServerMessage, ThreadDetail, TimelineItem } from '../src/shared/types.ts';
 
@@ -648,7 +648,25 @@ describe('threads API', () => {
       automationId: 'daily',
       title: 'Daily',
     });
-    expect((await t.settled(made.id)).thread).toMatchObject({ title: 'Daily', automationId: 'daily' });
+    const run = (await t.settled(made.id)).thread;
+    expect(run).toMatchObject({ title: 'Daily', automationId: 'daily', archived: false });
+    // The recorded answer has no REPORT line, so the run shows by how the answer starts.
+    const answer = (await t.settled(made.id)).items.findLast((item) => item.kind === 'assistant');
+    expect(run.report).toBe(
+      answer?.kind === 'assistant' &&
+        answer.text
+          .trim()
+          .split('\n')[0]
+          ?.trim()
+          .replace(/`|\*\*/g, ''),
+    );
+    expect(run.report).toBeTruthy();
+
+    expect((await t.call('POST', `/${made.id}/archive`, { archived: 'yes' })).status).toBe(400);
+    expect((await t.call('POST', `/${made.id}/archive`, { archived: true })).status).toBe(204);
+    expect(t.threads.get(made.id).thread).toMatchObject({ archived: true, updatedAt: run.updatedAt });
+    expect((await t.call('POST', `/${made.id}/archive`, { archived: false })).status).toBe(204);
+    expect(t.threads.get(made.id).thread.archived).toBe(false);
 
     const res = await t.call('POST', '', {
       text: 'hi',
@@ -656,7 +674,35 @@ describe('threads API', () => {
       automationId: 'daily',
       title: 'Mine',
     });
-    expect(await res.json()).toMatchObject({ title: 'hi', automationId: null });
+    const mine = await res.json();
+    expect(mine).toMatchObject({ title: 'hi', automationId: null });
+    expect((await t.settled(mine.id)).thread).toMatchObject({ report: null, archived: false });
+    expect((await t.call('POST', `/${mine.id}/archive`, { archived: true })).status).toBe(409);
+  });
+
+  it('reads what a run found from the last line of its answer, or how the answer starts', () => {
+    expect(reported('Checked all five.\n\nREPORT: nothing')).toEqual({
+      nothing: true,
+      marked: true,
+      report: 'Nothing to report.',
+    });
+    expect(reported('All good.\n**REPORT: Nothing.**\n\n').nothing).toBe(true);
+    expect(reported('Details.\n\nREPORT: Two of the five links are broken.')).toEqual({
+      nothing: false,
+      marked: true,
+      report: 'Two of the five links are broken.',
+    });
+    expect(reported('I looked.\nREPORT: nothing\nBut then one more thing.')).toEqual({
+      nothing: false,
+      marked: false,
+      report: 'I looked.',
+    });
+    expect(reported('REPORT: nothing new in 3 of 4 feeds, one has news').nothing).toBe(false);
+    expect(reported('REPORT: `echo ok` printed **only** ok.').report).toBe('echo ok printed only ok.');
+    expect(reported('')).toEqual({ nothing: false, marked: false, report: '' });
+    expect(reported('REPORT:')).toEqual({ nothing: false, marked: false, report: '' });
+    expect(reported('## Summary\nAll fine.\nREPORT:').report).toBe('Summary');
+    expect(reported(`REPORT: ${'x'.repeat(400)}`).report).toHaveLength(300);
   });
 
   it('queues a message sent while Claude works, and runs it after the turn', async () => {

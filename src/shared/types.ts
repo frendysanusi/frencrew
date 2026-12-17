@@ -37,6 +37,10 @@ export type Thread = {
   branch: string | null;
   // The automation whose run this is, while that automation exists.
   automationId: string | null;
+  // What an automation run found, in one line, once it finished. `archived`: put away, by the
+  // run itself when it found nothing, or by the user.
+  report: string | null;
+  archived: boolean;
   unread: boolean;
   // Its turn can't start until one of the sandboxes is free.
   waiting: boolean;

@@ -215,6 +215,8 @@ export function createThreads({
     projectId: row.projectId,
     branch: row.branch,
     automationId: row.automationId,
+    report: row.report,
+    archived: row.archived,
     unread: row.unread,
     waiting: waiting.has(row.id),
     terminal: terminals.has(row.id),
@@ -316,7 +318,7 @@ export function createThreads({
       asks.set(id, open);
       open.set(item.id, { item, close: resolve });
       add(id, item);
-      update(id, { status: 'needs_you', unread: true });
+      update(id, { status: 'needs_you', unread: true, archived: false });
     });
   }
 
@@ -626,7 +628,22 @@ export function createThreads({
     pending.set(id, left);
     if (left > 0) return;
     pending.delete(id);
-    update(id, { status: failed.delete(id) ? 'failed' : 'done', unread: true });
+    const status = failed.delete(id) ? 'failed' : 'done';
+    // An automation run says what it found at the end of this turn's answer. A later answer
+    // without a REPORT line leaves the result that is there.
+    const row = find(id);
+    const items = [...saved(id).values()];
+    const said = items.slice(items.findLastIndex((item) => item.kind === 'user') + 1);
+    const last = said.findLast((item) => item.kind === 'assistant');
+    const found = row?.automationId && status === 'done' && last?.kind === 'assistant' && reported(last.text);
+    const result = found && (found.marked || !row?.report) ? found : undefined;
+    update(id, {
+      status,
+      unread: !result?.nothing,
+      ...(result && { report: result.report, archived: result.nothing }),
+      // A run that failed is never left put away.
+      ...(status === 'failed' && { archived: false }),
+    });
     rest(id);
   }
 
@@ -689,6 +706,18 @@ export function createThreads({
         if (killing.get(id) === done) killing.delete(id);
       });
     killing.set(id, done);
+  }
+
+  // Not through `update`: putting a thread away is not a change to it.
+  function archive(id: string, archived: unknown) {
+    const row = need(id);
+    if (typeof archived !== 'boolean') throw new ThreadError(400, 'Say whether it is archived.');
+    // Only a finished automation run is put away: the Inbox is where it is found again.
+    if (archived && !(row.automationId && (row.status === 'done' || row.status === 'failed'))) {
+      throw new ThreadError(409, 'Only a finished automation run can be archived.');
+    }
+    db.update(threads).set({ archived }).where(eq(threads.id, id)).run();
+    announce(id);
   }
 
   // `at` is the thread's `updatedAt` as the reader saw it: anything newer is still unread.
@@ -1170,7 +1199,10 @@ export function createThreads({
         text: 'frencrew restarted during this turn.',
         error: true,
       });
-      db.update(threads).set({ status: 'failed', unread: true }).where(eq(threads.id, id)).run();
+      db.update(threads)
+        .set({ status: 'failed', unread: true, archived: false })
+        .where(eq(threads.id, id))
+        .run();
     }
     sb.removeThreadContainers().catch(() => {});
   }
@@ -1197,6 +1229,7 @@ export function createThreads({
     send,
     stop,
     markRead,
+    archive,
     respond,
     setApprovals,
     diff,
@@ -1221,6 +1254,23 @@ export function terminalSize(given: { cols?: unknown; rows?: unknown }) {
     return n >= 2 && n <= 500 ? n : usual;
   };
   return { cols: within(given.cols, 80), rows: within(given.rows, 24) };
+}
+
+// What an automation run found, from the end of its last message. The `report` skill asks for a
+// last line `REPORT: nothing` or `REPORT: <one sentence>`. A run that wrote neither is shown by
+// the start of what it said, so nothing is put away unseen.
+export function reported(text: string) {
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const [, said] = /^[*_`]*REPORT:[*_`]*\s*(.*?)[*_`]*$/i.exec(lines.at(-1) ?? '') ?? [];
+  const nothing = said !== undefined && /^nothing\.?$/i.test(said);
+  const start = (said === undefined ? lines[0] : lines.slice(0, -1)[0]) ?? '';
+  // The inbox shows it as plain text.
+  const plain = (said || start.replace(/^[#>*\s-]+/, '')).replace(/`|\*\*/g, '');
+  // `marked`: the answer ended with a REPORT line that said something.
+  return { nothing, marked: !!said, report: (nothing ? 'Nothing to report.' : plain).slice(0, 300) };
 }
 
 export function threadRoutes(t: Threads) {
@@ -1261,6 +1311,10 @@ export function threadRoutes(t: Threads) {
     .post('/:id/stop', (c) => {
       t.stop(c.req.param('id'));
       return c.body(null, 202);
+    })
+    .post('/:id/archive', async (c) => {
+      t.archive(c.req.param('id'), (await c.req.json().catch(() => ({}))).archived);
+      return c.body(null, 204);
     })
     .post('/:id/read', async (c) => {
       t.markRead(c.req.param('id'), (await c.req.json().catch(() => ({}))).at);
