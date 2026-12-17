@@ -16,6 +16,13 @@ export default function TerminalView({ threadId }: { threadId: string }) {
       cursorBlink: true,
       fontSize: 13,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      // The terminal is a night sky in both themes: the CLI draws for a dark screen.
+      theme: {
+        background: '#0d1220',
+        foreground: '#e6ecf8',
+        cursor: '#5b9dff',
+        selectionBackground: '#2f3b5c',
+      },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -65,8 +72,13 @@ export default function TerminalView({ threadId }: { threadId: string }) {
 
   // The outer box has the size the page gives it, whatever the terminal inside does.
   return (
-    <div ref={frame} className="min-h-0 flex-1 overflow-hidden bg-black p-2">
-      <div ref={box} role="application" aria-label="Terminal" className="h-full w-full" />
+    <div className="flex min-h-0 flex-1 p-4 pt-3">
+      <div
+        ref={frame}
+        className="min-h-0 flex-1 overflow-hidden rounded-xl border bg-[#0d1220] p-3 shadow-lg"
+      >
+        <div ref={box} role="application" aria-label="Terminal" className="h-full w-full" />
+      </div>
     </div>
   );
 }

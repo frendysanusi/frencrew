@@ -1,10 +1,30 @@
-import { GitBranchPlus, LoaderCircle, MessageSquarePlus, Pencil, RefreshCw, X } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  GitBranchPlus,
+  LoaderCircle,
+  MessageSquarePlus,
+  Pencil,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button.tsx';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog.tsx';
 import type { Diff, DiffFile } from '../shared/types.ts';
 import { api } from './client.ts';
 import { type Comment, type Place, places, sameLine, shellWord, useReview } from './review.ts';
 
 const LABEL = { added: 'new', deleted: 'deleted', renamed: 'renamed', modified: '' };
+// Where the list of files jumps to.
+const fileId = (path: string) => `diff-${path}`;
+// How much of the window the panel takes beside the chat, as chosen by dragging its edge.
+const WIDTH = 'frencrew-diff-width';
 const tint = (line: string) =>
   line[0] === '+'
     ? 'bg-green-500/15'
@@ -137,8 +157,17 @@ function FileDiff({ file, threadId, comments }: { file: DiffFile; threadId: stri
   const at = (place: Place) => (other: Place) =>
     sameLine({ ...place, path: file.path }, { ...other, path: file.path });
   return (
-    <details open className="rounded-md border border-border">
-      <summary className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm">
+    <details
+      open
+      id={fileId(file.path)}
+      className="group/file scroll-mt-2 rounded-xl border bg-card/80 shadow-xs"
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm [&::-webkit-details-marker]:hidden">
+        <ChevronDown
+          size={14}
+          className="shrink-0 -rotate-90 text-muted-foreground transition-transform group-open/file:rotate-0"
+          aria-hidden
+        />
         <span className="min-w-0 truncate font-mono text-xs" title={file.path}>
           {file.from && <span className="text-muted-foreground">{file.from} → </span>}
           {file.path}
@@ -270,44 +299,25 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
     }
     setBusy(false);
   };
-  const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
-  if (made) {
-    return (
-      <section
-        aria-label="Bring to my repo"
-        className="flex flex-col gap-2 rounded-md border border-border p-3 text-sm"
-      >
-        <p>
-          Branch <code className="rounded bg-muted px-1 font-mono text-xs">{made}</code> is in your repo, with
-          these changes as one commit. Nothing else there was touched.
-        </p>
-        <p className="text-muted-foreground">
-          To use it:{' '}
-          <code className="rounded bg-muted px-1 font-mono text-xs">git switch {shellWord(made)}</code>
-        </p>
-        <button
-          type="button"
-          onClick={props.onClose}
-          className="self-start rounded-md px-2 py-1 text-xs hover:bg-muted"
-        >
-          Done
-        </button>
-      </section>
-    );
-  }
-  if (!suggested)
-    return <p className="text-sm text-muted-foreground">Preparing a branch name and a message…</p>;
-  return (
-    <form
-      onSubmit={create}
-      aria-label="Bring to my repo"
-      className="flex flex-col gap-2 rounded-md border border-border p-3 text-sm"
-    >
-      <p className="text-muted-foreground">
-        Adds a new branch to your repo holding the changes below as one commit. Your files, your checked-out
-        branch and your other branches are not touched. The name and the message are suggestions: change them
-        as you like.
+  const field = 'rounded-md border border-input bg-background px-2 py-1.5 text-sm';
+  const body = made ? (
+    <div className="flex flex-col gap-3 text-sm">
+      <p>
+        Branch <code className="rounded bg-muted px-1 font-mono text-xs">{made}</code> is in your repo, with
+        these changes as one commit. Nothing else there was touched.
       </p>
+      <p className="text-muted-foreground">
+        To use it:{' '}
+        <code className="rounded bg-muted px-1 font-mono text-xs">git switch {shellWord(made)}</code>
+      </p>
+      <Button type="button" className="cursor-pointer self-end" onClick={props.onClose}>
+        Done
+      </Button>
+    </div>
+  ) : !suggested ? (
+    <p className="text-sm text-muted-foreground">Preparing a branch name and a message…</p>
+  ) : (
+    <form onSubmit={create} className="flex flex-col gap-3 text-sm">
       <label className="flex flex-col gap-1">
         <span className="text-xs font-medium">Branch name</span>
         <input
@@ -326,31 +336,48 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
         <textarea
           value={message}
           onChange={(event) => setMessage(event.target.value)}
-          rows={3}
+          rows={4}
           className={`${field} resize-y`}
         />
       </label>
       {error && <p className="text-destructive">{error}</p>}
-      <div className="flex items-center gap-2">
-        <button
-          type="submit"
-          disabled={busy || !props.ready || !branch.trim() || !message.trim()}
-          title={props.ready ? undefined : 'Wait until the changes below are up to date.'}
-          className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
-        >
-          {busy && <LoaderCircle size={12} className="animate-spin" />}
-          Create branch
-        </button>
-        <button
+      <div className="flex items-center justify-end gap-2">
+        <Button
           type="button"
+          variant="outline"
+          className="cursor-pointer"
           onClick={props.onClose}
           disabled={busy}
-          className="rounded-md px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
         >
           Cancel
-        </button>
+        </Button>
+        <Button
+          type="submit"
+          className="cursor-pointer"
+          disabled={busy || !props.ready || !branch.trim() || !message.trim()}
+          title={props.ready ? undefined : 'Wait until the changes are up to date.'}
+        >
+          {busy && <LoaderCircle className="animate-spin" aria-hidden />}
+          Create branch
+        </Button>
       </div>
     </form>
+  );
+  return (
+    <Dialog open onOpenChange={(open) => !open && !busy && props.onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{made ? 'Branch created' : 'Bring to my repo'}</DialogTitle>
+          {!made && (
+            <DialogDescription>
+              Adds a new branch to your repo holding these changes as one commit. Your files, your checked-out
+              branch and your other branches are not touched.
+            </DialogDescription>
+          )}
+        </DialogHeader>
+        {body}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -372,6 +399,11 @@ export function DiffPanel(props: {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [bringing, setBringing] = useState(false);
+  const [width, setWidthState] = useState(() => Number(localStorage.getItem(WIDTH)) || 50);
+  const setWidth = (next: number) => {
+    setWidthState(next);
+    localStorage.setItem(WIDTH, String(Math.round(next)));
+  };
   // Whether the diff was read since the work last could have changed.
   const [fresh, setFresh] = useState(false);
   const comments = useReview((state) => state.comments[threadId]) ?? NONE;
@@ -412,34 +444,60 @@ export function DiffPanel(props: {
   return (
     <aside
       aria-label="Changes"
-      className="flex w-full min-w-0 shrink-0 flex-col border-l border-border lg:w-1/2"
+      style={{ '--diff-width': `${width}%` } as CSSProperties}
+      className="relative flex w-full min-w-0 shrink-0 flex-col border-l bg-background/80 backdrop-blur-md lg:w-(--diff-width)"
     >
-      <header className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
-        <h2 className="font-semibold">Changes</h2>
+      {/* The edge between chat and changes, which can be dragged. */}
+      <button
+        type="button"
+        aria-label="Resize the changes panel"
+        title="Drag to resize"
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          const main = event.currentTarget.closest('main');
+          const move = (at: PointerEvent) => {
+            if (!main) return;
+            const { left, right } = main.getBoundingClientRect();
+            setWidth(Math.min(70, Math.max(30, ((right - at.clientX) / (right - left)) * 100)));
+          };
+          const target = event.currentTarget;
+          target.addEventListener('pointermove', move);
+          target.addEventListener('pointerup', () => target.removeEventListener('pointermove', move), {
+            once: true,
+          });
+        }}
+        className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none hover:bg-primary/30 active:bg-primary/40 max-lg:hidden"
+      />
+      <header className="flex items-center gap-2 border-b px-4 py-3">
+        <h2 className="shrink-0 font-semibold">Changes</h2>
         {diff && (
-          <span className="flex items-center gap-2 truncate text-xs text-muted-foreground">
+          <span className="flex min-w-0 items-center gap-2 truncate text-xs text-muted-foreground">
             {files.length === 1 ? '1 file' : `${files.length} files`}
             {files.length > 0 && <Counts added={sum('added')} removed={sum('removed')} />}
           </span>
         )}
         <span className="ml-auto" />
         {comments.length > 0 && (
-          <button
+          <Button
             type="button"
+            size="sm"
+            variant="outline"
             onClick={send}
             disabled={sending || terminal}
+            className="shrink-0 cursor-pointer"
             title={
               terminal ? 'Close the terminal first.' : `Send your comments to ${props.who} as one message`
             }
-            className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
           >
             {comments.length === 1 ? 'Send 1 comment' : `Send ${comments.length} comments`}
-          </button>
+          </Button>
         )}
-        <button
+        <Button
           type="button"
+          size="sm"
           onClick={() => setBringing(true)}
           disabled={bringing || working || terminal || files.length === 0}
+          className="shrink-0 cursor-pointer"
           title={
             working
               ? `Wait until ${props.who} has finished.`
@@ -449,35 +507,65 @@ export function DiffPanel(props: {
                   ? 'There are no changes to bring.'
                   : 'Add these changes to your repo as a new branch'
           }
-          className="flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
         >
-          <GitBranchPlus size={12} aria-hidden />
+          <GitBranchPlus aria-hidden />
           Bring to my repo
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={load}
           disabled={loading}
           title="Read the changes again"
           aria-label="Refresh"
-          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+          className="shrink-0 cursor-pointer text-muted-foreground"
         >
-          {loading ? <LoaderCircle size={16} className="animate-spin" /> : <RefreshCw size={16} />}
-        </button>
-        <button
+          {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+        </Button>
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={props.onClose}
           title="Close"
           aria-label="Close changes"
-          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="shrink-0 cursor-pointer text-muted-foreground"
         >
-          <X size={16} />
-        </button>
+          <X />
+        </Button>
       </header>
       <div className="flex flex-1 flex-col gap-3 overflow-auto p-4">
         {error && <p className="text-sm text-destructive">{error}</p>}
         {unsent && <p className="text-sm text-destructive">Your comments were not sent: {unsent}</p>}
         {!diff && !error && <p className="text-sm text-muted-foreground">Reading the changes…</p>}
+        {files.length > 1 && (
+          <nav aria-label="Changed files" className="flex flex-wrap gap-1.5">
+            {files.map((file) => (
+              <a
+                key={file.path}
+                href={`#${fileId(file.path)}`}
+                onClick={(event) => {
+                  event.preventDefault();
+                  const target = document.getElementById(fileId(file.path));
+                  target?.setAttribute('open', '');
+                  target?.scrollIntoView({ block: 'start' });
+                }}
+                title={file.path}
+                className="flex max-w-full items-center gap-1.5 rounded-md border bg-card/60 px-2 py-1 font-mono text-xs hover:border-primary/50"
+              >
+                <span className="truncate">{file.path.split('/').at(-1)}</span>
+                <Counts added={file.added} removed={file.removed} />
+              </a>
+            ))}
+          </nav>
+        )}
+        {files.length > 0 && comments.length === 0 && (
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <MessageSquarePlus size={12} aria-hidden />
+            Click a line number to comment on it. Comments go to {props.who} together, when you send them.
+          </p>
+        )}
         {diff && files.length === 0 && (
           <p className="text-sm text-muted-foreground">
             Nothing has changed since this conversation started.
