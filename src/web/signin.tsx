@@ -28,6 +28,18 @@ const Waiting = ({ children }: { children: string }) => (
   </p>
 );
 
+// Whether each CLI is signed in, asked again whenever the window gets focus. Null until known.
+export function useSignInStatus() {
+  const [status, setStatus] = useState<SignInStatus | null>(null);
+  useEffect(() => {
+    const load = () => api<SignInStatus>('GET', '/api/signin').then(setStatus, () => {});
+    void load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
+  }, []);
+  return status;
+}
+
 // Signs one CLI in, from wherever it is needed.
 export function SignInDialog({ cli, onClose }: { cli: Cli; onClose: () => void }) {
   const { label, site } = SIGN_IN[cli];
