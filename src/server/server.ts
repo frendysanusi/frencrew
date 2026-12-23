@@ -12,6 +12,7 @@ import { type Automations, automationRoutes, createAutomations } from './automat
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
 import { createProjects, type Projects, projectRoutes } from './projects.ts';
+import { createProviders, type Providers, providerRoutes } from './providers.ts';
 import { createSandboxes, SKILLS_DIR } from './sandbox.ts';
 import { createSignIn, type SignIn, signInRoutes } from './signin.ts';
 import { createSkills, type Skills, skillRoutes } from './skills.ts';
@@ -28,6 +29,7 @@ export function createApp(
   projects?: Projects,
   skills?: Skills,
   automations?: Automations,
+  providers?: Providers,
 ) {
   const app = new Hono();
   app.get('/api/login', login(token));
@@ -38,6 +40,7 @@ export function createApp(
   if (projects) app.route('/api/projects', projectRoutes(projects));
   if (skills) app.route('/api/skills', skillRoutes(skills));
   if (automations) app.route('/api/automations', automationRoutes(automations));
+  if (providers) app.route('/api/providers', providerRoutes(providers));
   app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
   if (webDir) {
     app.use('/*', serveStatic({ root: webDir }));
@@ -77,7 +80,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
   const automations = createAutomations({ db, threads });
   automations.start();
   const web = existsSync(WEB_DIR) ? WEB_DIR : null;
-  const app = createApp(token, web, signIn, threads, projects, skills, automations);
+  const app = createApp(token, web, signIn, threads, projects, skills, automations, createProviders(home));
 
   const server = await new Promise<Server>((resolve) => {
     const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>

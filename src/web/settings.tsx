@@ -5,6 +5,7 @@ import { Switch } from '@/components/ui/switch.tsx';
 import type { Cli, SignInStatus } from '../shared/types.ts';
 import { api } from './client.ts';
 import { useNotify } from './notify.ts';
+import { ProvidersSection } from './providers.tsx';
 import { primary, SIGN_IN, SignInDialog, secondary } from './signin.tsx';
 import { SkillsSection } from './skills.tsx';
 import { useTheme } from './theme.ts';
@@ -90,6 +91,7 @@ export function SettingsPage() {
           );
         })}
       </ul>
+      <ProvidersSection />
       <h2 className="mt-10 mb-1 font-medium">Appearance</h2>
       <p className="mb-4 text-sm text-muted-foreground">System follows your computer's setting.</p>
       <div
