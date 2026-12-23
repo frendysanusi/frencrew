@@ -128,8 +128,9 @@ describe("the user's own skills", () => {
     const look = async (cmd: string) => (await sb.exec(name, ['sh', '-c', cmd])).output.trim();
 
     await start([skill('personal'), skill('company')]);
+    // `report` is frencrew's own skill, which every sandbox gets.
     for (const cli of ['.claude', '.codex']) {
-      expect(await look(`ls ~/${cli}/skills`)).toBe('company\npersonal');
+      expect(await look(`ls ~/${cli}/skills`)).toBe('company\npersonal\nreport');
     }
     expect(await look('cat ~/.claude/skills/company/SKILL.md')).toContain('name: company');
     expect(await look('touch /skills-user/company/x 2>&1')).toContain('Read-only file system');
@@ -141,7 +142,9 @@ describe("the user's own skills", () => {
     // own, to somewhere that is not there right now, is left alone.
     await look('ln -s /workspace/not-yet ~/.claude/skills/own');
     await start([skill('personal')]);
-    expect(await look('ls ~/.claude/skills; ls ~/.codex/skills')).toBe('own\npersonal\npersonal');
+    expect(await look('ls ~/.claude/skills; ls ~/.codex/skills')).toBe(
+      'own\npersonal\nreport\npersonal\nreport',
+    );
 
     // A skill whose folder is gone makes no folder on this computer, and stops the start.
     await sb.remove(name);
