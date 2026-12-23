@@ -146,6 +146,15 @@ export type SkillFolder = {
 
 export type Project = { id: string; name: string; path: string };
 
+// A provider frennn can call. `hasKey`: its API key is saved, which is all the browser learns of it.
+export type Provider = {
+  id: string;
+  name: string;
+  baseURL: string;
+  models: { id: string; name: string }[];
+  hasKey: boolean;
+};
+
 // A message sent on its own, on `days` (0 = Sunday) at `time` ("HH:MM", this computer's clock).
 // Each run is a new thread with these settings. `lastRun`: its thread, or why none was started.
 export type Automation = {
