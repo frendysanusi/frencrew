@@ -6,6 +6,8 @@ import type { Provider } from '../shared/types.ts';
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 // A model's id as its provider writes it, such as `meta-llama/llama-3.3-70b-instruct:free`.
 const MODEL = /^[\w.:@/-]{1,100}$/;
+// A model as it is picked and kept by a conversation: `provider/model`.
+export const PICKED = /^[a-z0-9][a-z0-9-]{0,31}\/[\w.:@/-]{1,100}$/;
 // One line of printable characters: it is sent as a header.
 const KEY = /^[\x21-\x7e]{1,500}$/;
 const MAX_PROVIDERS = 20;

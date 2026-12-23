@@ -10,6 +10,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { Hono } from 'hono';
 import type {
   Choice,
+  Cli,
   Diff,
   RequestAnswer,
   ServerMessage,
@@ -29,12 +30,13 @@ import {
 } from './acp.ts';
 import { MAX_DIFF, parseDiff } from './diff.ts';
 import { ProjectError, type Projects } from './projects.ts';
+import type { Providers } from './providers.ts';
 import type { Sandboxes } from './sandbox.ts';
 import * as schema from './schema.ts';
 import { type Change, cap, finish, newTurn, readQuestions, type Turn, translate } from './translate.ts';
 
 const { threads, events } = schema;
-// What differs between the two CLIs: the adapter that speaks ACP for it, what it calls its
+// What differs between the harnesses: the program that speaks ACP for it, what it calls its
 // reasoning level, and what it must be told a client can do.
 const HARNESS = {
   // Without the form capability the adapter doesn't offer Claude its question tool.
@@ -45,6 +47,13 @@ const HARNESS = {
     can: { elicitation: { form: {} } },
   },
   codex: { name: 'Codex', adapter: ['codex-acp'], effort: 'reasoning_effort', can: {} },
+  // Node's own fetch uses the offline proxy only when told to.
+  frennn: {
+    name: 'frennn',
+    adapter: ['env', 'NODE_USE_ENV_PROXY=1', 'node', '/opt/frennn/main.ts'],
+    effort: null,
+    can: {},
+  },
 } as const;
 type Harness = keyof typeof HARNESS;
 // Codex cannot ask before it acts inside a sandbox: its own sandbox does not start there, and its
@@ -54,7 +63,10 @@ const SESSION = { cwd: '/workspace', mcpServers: [] };
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const VALUE = /^[\w.[\]-]{1,64}$/;
 const MAX_MESSAGE = 100_000;
-const signInFirst = (harness: Harness) => `Sign in to ${HARNESS[harness].name} in Settings first.`;
+const signInFirst = (harness: Harness) =>
+  harness === 'frennn'
+    ? 'Add a provider in Settings first.'
+    : `Sign in to ${HARNESS[harness].name} in Settings first.`;
 const MAX_SANDBOXES = 3;
 const IDLE_MS = 10 * 60_000;
 const STOP_MS = 5_000;
@@ -69,6 +81,8 @@ const UPLOAD_MS = 10 * 60_000;
 const MODE = { ask: 'default', auto: 'auto', full: 'bypassPermissions' };
 const isMode = (value: unknown): value is keyof typeof MODE =>
   typeof value === 'string' && Object.hasOwn(MODE, value);
+const isHarness = (value: unknown): value is Harness =>
+  typeof value === 'string' && Object.hasOwn(HARNESS, value);
 
 // Thrown inside a turn that Stop ended before or while it ran.
 class Stopped extends Error {}
@@ -105,7 +119,15 @@ type RequestItem = Extract<TimelineItem, { kind: 'request' }>;
 type Ask = { item: RequestItem; close: (answer: RequestAnswer | null) => void };
 // `login`: which version of the shared login this sandbox last synced with.
 // `proxy`: the offline proxy's address when this sandbox started, which is all it may reach.
-type Live = { acp: Acp; sessionId: string; login: number; proxy?: string; harness: Harness };
+// `provided`: which version of the providers frennn was started with.
+type Live = {
+  acp: Acp;
+  sessionId: string;
+  login: number;
+  proxy?: string;
+  harness: Harness;
+  provided?: number;
+};
 type Deps = {
   db: BetterSQLite3Database<typeof schema>;
   sb: Sandboxes;
@@ -113,6 +135,8 @@ type Deps = {
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
   codexSignedIn?: () => Promise<boolean>;
+  // What frennn runs with. Without it, there is no frennn.
+  providers?: Pick<Providers, 'forAgent' | 'models' | 'version'>;
   projects?: Pick<Projects, 'source' | 'identity' | 'bring' | 'suggest'>;
   // Where uploaded files wait. Without it, nothing can be attached.
   uploads?: string;
@@ -149,6 +173,7 @@ export function createThreads({
   broadcast,
   claudeSignedIn,
   codexSignedIn = async () => false,
+  providers,
   projects,
   uploads,
   skills,
@@ -187,8 +212,8 @@ export function createThreads({
   const gone = (id: string) => stopped || deleted.has(id);
   // Goes up whenever a sandbox hands back a renewed login, so the others know to fetch it.
   let loginVersion = 0;
-  const options: Partial<Record<Harness, { models: Choice[]; efforts: Choice[] }>> = {};
-  const probing: Partial<Record<Harness, Promise<void>>> = {};
+  const options: Partial<Record<Cli, { models: Choice[]; efforts: Choice[] }>> = {};
+  const probing: Partial<Record<Cli, Promise<void>>> = {};
 
   const names = (id: string) => {
     const container = `${prefix}-thread-${id}`;
@@ -285,17 +310,24 @@ export function createThreads({
     }
   }
 
+  // frennn has no login: its keys reach it when it starts.
   async function syncLogin(home: string, harness: Harness) {
-    if (await sb.syncLogin(home, harness)) loginVersion++;
+    if (harness !== 'frennn' && (await sb.syncLogin(home, harness))) loginVersion++;
     return loginVersion;
   }
   // A thread that was deleted meanwhile is still known by its session.
   const harnessOf = (id: string) => sessions.get(id)?.harness ?? find(id)?.harness ?? 'claude';
   const syncThread = (id: string) => syncLogin(names(id).home, harnessOf(id));
 
-  const signedIn = (harness: Harness) => (harness === 'codex' ? codexSignedIn() : claudeSignedIn());
+  const offers = (model: string) => !!providers?.models().some((m) => m.value === model);
+  const signedIn = async (harness: Harness) =>
+    harness === 'frennn'
+      ? !!providers?.models().length
+      : harness === 'codex'
+        ? codexSignedIn()
+        : claudeSignedIn();
 
-  function remember(started: Record<string, unknown>, harness: Harness) {
+  function remember(started: Record<string, unknown>, harness: Cli) {
     const models = choices(started, 'model');
     // Codex also lists each model with each reasoning level it takes, as `model[level]`.
     const listed = (started.models as { availableModels?: { modelId?: unknown }[] } | undefined)
@@ -396,12 +428,17 @@ export function createThreads({
     closeAsk(id, requestId, { answers: given }, said.join('; ') || 'Skipped');
   }
 
-  async function connect(container: string, handlers: AcpHandlers, harness: Harness) {
+  // `model`: what a frennn conversation runs, as `provider/model`.
+  async function connect(container: string, handlers: AcpHandlers, harness: Harness, model = '') {
     const acp = connectAcp(await sb.spawn(container, [...HARNESS[harness].adapter], discard()), handlers);
+    const provider = model.slice(0, model.indexOf('/'));
+    const mine = Object.entries(providers?.forAgent() ?? {}).filter(([id]) => id === provider);
     await acp.call('initialize', {
       protocolVersion: 1,
       clientCapabilities: HARNESS[harness].can,
       clientInfo: { name: 'frencrew', version: '0' },
+      // The model's provider and its key, which frennn keeps in memory. No other key goes in.
+      ...(harness === 'frennn' && { _meta: { provider: Object.fromEntries(mine) } }),
     });
     return acp;
   }
@@ -412,8 +449,10 @@ export function createThreads({
     const existing = sessions.get(row.id);
     // If the offline proxy came back at another address, this sandbox has lost its only way out.
     const cutOff = existing && row.network === 'offline' && (await sb.ensureProxy()) !== existing.proxy;
-    if (existing && !cutOff) return existing;
-    if (cutOff) await retire(row.id);
+    // A provider changed in Settings, and frennn still holds the one from before.
+    const outdated = existing?.harness === 'frennn' && existing.provided !== providers?.version();
+    if (existing && !cutOff && !outdated) return existing;
+    if (existing) await retire(row.id);
     await takeSlot(row.id, aborted);
     try {
       return await launch(row, aborted);
@@ -462,8 +501,12 @@ export function createThreads({
   }
 
   async function launch(row: Row, aborted: () => boolean): Promise<Live> {
-    const { container, login, proxy, alive } = await boot(row, aborted);
     const { harness } = row;
+    if (harness === 'frennn' && !offers(row.model)) {
+      throw new ThreadError(409, `${row.model} is no longer set up in Settings.`);
+    }
+    const { container, login, proxy, alive } = await boot(row, aborted);
+    const provided = harness === 'frennn' ? providers?.version() : undefined;
     const acp = await connect(
       container,
       {
@@ -475,6 +518,7 @@ export function createThreads({
         onQuestion: (request, withdrawn) => question(row.id, request, withdrawn),
       },
       harness,
+      row.model,
     );
     acp.closed.then(() => {
       if (sessions.get(row.id)?.acp === acp) sessions.delete(row.id);
@@ -501,14 +545,14 @@ export function createThreads({
       alive();
       update(row.id, { sessionId });
     }
-    remember(started, harness);
+    if (harness !== 'frennn') remember(started, harness);
     await acp.call('session/set_config_option', { sessionId, configId: 'model', value: row.model });
-    if (row.effort) {
-      const configId = HARNESS[harness].effort;
+    const configId = HARNESS[harness].effort;
+    if (row.effort && configId) {
       await acp.call('session/set_config_option', { sessionId, configId, value: row.effort });
     }
     alive();
-    const live = { acp, sessionId, login, proxy, harness };
+    const live = { acp, sessionId, login, proxy, harness, provided };
     sessions.set(row.id, live);
     return live;
   }
@@ -572,6 +616,8 @@ export function createThreads({
 
     const current = newTurn();
     let failure: string | undefined;
+    // frennn's provider refused or could not be reached. What it said is in the conversation.
+    let refused = false;
     try {
       const row = find(id);
       if (!row) return;
@@ -593,16 +639,19 @@ export function createThreads({
         text += `\n\nI attached these files. They are in your workspace:\n${paths}`;
       }
       turns.set(id, current);
-      await live.acp.call('session/prompt', {
+      const ended = await live.acp.call('session/prompt', {
         sessionId: live.sessionId,
         prompt: [{ type: 'text', text }],
       });
+      refused = !!(ended._meta as { failed?: unknown } | undefined)?.failed;
     } catch (error) {
       if (!stoppedNow()) {
         failure =
           error instanceof AcpError
             ? `${HARNESS[find(id)?.harness ?? 'claude'].name} returned an error (code ${error.code}).`
-            : `The sandbox stopped: ${(error as Error).message}`;
+            : error instanceof ThreadError
+              ? error.message
+              : `The sandbox stopped: ${(error as Error).message}`;
       }
     } finally {
       turns.delete(id);
@@ -611,8 +660,8 @@ export function createThreads({
     if (gone(id)) return;
     apply(id, finish(current));
     if (stoppedNow()) add(id, { id: randomUUID(), kind: 'notice', text: 'Stopped.' });
-    if (failure) {
-      add(id, { id: randomUUID(), kind: 'notice', text: failure, error: true });
+    if (failure) add(id, { id: randomUUID(), kind: 'notice', text: failure, error: true });
+    if (failure || refused) {
       // Whatever was queued behind a failed turn would most likely fail the same way.
       failed.add(id);
       generation.set(id, stops + 1);
@@ -742,10 +791,13 @@ export function createThreads({
     if (harness === 'codex' && approvals !== 'full') {
       throw new ThreadError(409, 'Codex conversations always run with Full access.');
     }
+    if (harness === 'frennn' && approvals === 'auto') {
+      throw new ThreadError(409, 'frennn conversations run with Ask first or Full access.');
+    }
     const live = sessions.get(id);
     if (live) {
       await setMode(live, approvals).catch(() => {
-        throw new ThreadError(409, "Claude didn't take the change. Try again.");
+        throw new ThreadError(409, `${HARNESS[harness].name} didn't take the change. Try again.`);
       });
     }
     db.update(threads).set({ approvals }).where(eq(threads.id, id)).run();
@@ -831,13 +883,19 @@ export function createThreads({
   }): Promise<Thread> {
     const text = message(input.text);
     const { model, effort, files: access = 'read_write', network = 'open', harness = 'claude' } = input;
-    if (harness !== 'claude' && harness !== 'codex') throw new ThreadError(400, 'Pick a model.');
+    if (!isHarness(harness)) throw new ThreadError(400, 'Pick a model.');
     const approvals = harness === 'codex' ? 'full' : (input.approvals ?? 'ask');
-    if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
+    // frennn asks or it does not: it does not judge what is risky.
+    if (!isMode(approvals) || (harness === 'frennn' && approvals === 'auto')) {
+      throw new ThreadError(400, 'Pick an access mode.');
+    }
     if (access !== 'read_write' && access !== 'read_only')
       throw new ThreadError(400, 'Pick a files setting.');
     if (network !== 'open' && network !== 'offline') throw new ThreadError(400, 'Pick a network setting.');
-    if (typeof model !== 'string' || !VALUE.test(model)) throw new ThreadError(400, 'Pick a model.');
+    // A frennn model is checked below, against the ones the providers have.
+    if (typeof model !== 'string' || !(harness === 'frennn' || VALUE.test(model))) {
+      throw new ThreadError(400, 'Pick a model.');
+    }
     if (effort != null && (typeof effort !== 'string' || !VALUE.test(effort))) {
       throw new ThreadError(400, 'Pick a reasoning level.');
     }
@@ -852,6 +910,7 @@ export function createThreads({
       });
     }
     if (!(await signedIn(harness))) throw new ThreadError(409, signInFirst(harness));
+    if (harness === 'frennn' && !offers(model)) throw new ThreadError(400, 'Pick a model.');
     const files = attachments(input.attachments);
     const row = db
       .insert(threads)
@@ -863,7 +922,7 @@ export function createThreads({
         automationId: input.automationId,
         title: input.title ?? text.trim().split('\n', 1)[0]?.slice(0, 60) ?? 'New thread',
         model,
-        effort: effort && effort !== 'default' ? effort : null,
+        effort: harness !== 'frennn' && effort && effort !== 'default' ? effort : null,
         harness,
         approvals,
         files: access,
@@ -987,6 +1046,7 @@ export function createThreads({
     if (row.harness === 'codex') {
       throw new ThreadError(409, 'The terminal is not available for Codex conversations yet.');
     }
+    if (row.harness === 'frennn') throw new ThreadError(409, 'frennn has no terminal.');
     if (!row.sessionId) throw new ThreadError(409, 'Send a message first.');
     const terminal: Terminal = { viewers: 0 };
     // Set before anything is awaited: from here on, chat messages are refused.
@@ -1120,7 +1180,7 @@ export function createThreads({
   const list = (): Thread[] => db.select().from(threads).orderBy(desc(threads.updatedAt)).all().map(toThread);
 
   // Asks the CLI itself, in a throwaway sandbox. Later sessions keep the answer fresh.
-  async function probe(harness: Harness) {
+  async function probe(harness: Cli) {
     const container = `${prefix}-options-${harness}`;
     const home = `${container}-home`;
     await sb.remove(container);
@@ -1142,7 +1202,7 @@ export function createThreads({
     if (!options[harness]) throw new Error(`${HARNESS[harness].name} did not list its models.`);
   }
 
-  async function offered(harness: Harness) {
+  async function offered(harness: Cli) {
     if (options[harness]) return options[harness];
     if (!(await signedIn(harness))) return undefined;
     probing[harness] ??= probe(harness).finally(() => {
@@ -1152,8 +1212,9 @@ export function createThreads({
     return options[harness];
   }
 
-  // What can be picked for a new conversation: the models of each CLI that is signed in.
-  // One failing to list its models does not take the other's away.
+  // What can be picked for a new conversation: the models of each CLI that is signed in, and
+  // those of the providers that were added. One failing to list its models does not take the
+  // others' away.
   async function getOptions(): Promise<ThreadOptions> {
     const failures: unknown[] = [];
     const [claude, codex] = await Promise.all(
@@ -1164,9 +1225,17 @@ export function createThreads({
         }),
       ),
     );
-    if (!claude && !codex) throw failures[0] ?? new ThreadError(409, signInFirst('claude'));
+    const frennn = providers?.models() ?? [];
+    if (!claude && !codex && !frennn.length) {
+      throw failures[0] ?? new ThreadError(409, signInFirst('claude'));
+    }
     for (const error of failures) console.error(`options: ${(error as Error).message}`);
-    return { models: claude?.models ?? [], efforts: claude?.efforts ?? [], ...(codex && { codex }) };
+    return {
+      models: claude?.models ?? [],
+      efforts: claude?.efforts ?? [],
+      ...(codex && { codex }),
+      ...(frennn.length > 0 && { frennn: { models: frennn, efforts: [] } }),
+    };
   }
 
   // A new sign-in replaces the login, and may be another account with other models.

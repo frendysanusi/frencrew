@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import Docker from 'dockerode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { connectAcp } from '../../src/server/acp.ts';
 import { parseDiff } from '../../src/server/diff.ts';
 import { createSandboxes } from '../../src/server/sandbox.ts';
 
@@ -14,7 +15,9 @@ const PREFIX = `frencrew-test-${process.pid}`;
 const NAME = `${PREFIX}-sb`;
 const HOME = `${PREFIX}-home`;
 const docker = new Docker();
-const sb = createSandboxes(PREFIX, docker);
+// The hosts of frennn's providers, which a test adds to.
+const providerHosts: string[] = [];
+const sb = createSandboxes(PREFIX, docker, () => providerHosts);
 
 let listener: Server;
 let port: number;
@@ -85,6 +88,8 @@ afterAll(async () => {
     `${PREFIX}-home5`,
     `${PREFIX}-home6`,
     `${PREFIX}-home7`,
+    `${PREFIX}-home8`,
+    `${PREFIX}-home9`,
     `${PREFIX}-work4`,
     `${PREFIX}-work5`,
     `${PREFIX}-work6`,
@@ -96,6 +101,7 @@ afterAll(async () => {
     `${PREFIX}-work12`,
     `${PREFIX}-work13`,
     `${PREFIX}-work14`,
+    `${PREFIX}-work15`,
     sb.loginVolume,
   ])
     await docker
@@ -268,6 +274,108 @@ describe('Offline network mode, with a read-only workspace', () => {
     const mounts = (await docker.getContainer(OFF).inspect()).Mounts.map((m) => m.Name ?? m.Destination);
     expect(mounts.sort()).toEqual(['/skills', `${PREFIX}-home4`, `${PREFIX}-work4`]);
   });
+
+  // Last here: the proxy starts again with the new host, at an address the sandbox above may not reach.
+  it("lets a provider that was added through the proxy, for Node's own fetch as frennn uses it", async () => {
+    const name = `${PREFIX}-off2`;
+    const fetched = async (url: string) =>
+      (
+        await sb.exec(name, [
+          ...['env', 'NODE_USE_ENV_PROXY=1', 'node', '-e'],
+          `fetch('${url}').then(r=>console.log(r.status),()=>console.log('refused'))`,
+        ])
+      ).output.trim();
+    try {
+      await sb.create(name, { home: `${PREFIX}-home9` }, false, { offline: true });
+      await sb.start(name);
+      expect(await fetched('https://example.com')).toBe('refused');
+
+      providerHosts.push('example.com');
+      await sb.remove(name);
+      await sb.create(name, { home: `${PREFIX}-home9` }, false, { offline: true });
+      await sb.start(name);
+      expect(await fetched('https://example.com')).toMatch(/^[2-4]\d\d$/);
+      expect(await fetched('https://example.org')).toBe('refused');
+    } finally {
+      providerHosts.length = 0;
+      await sb.remove(name);
+    }
+  }, 60_000);
+});
+
+describe('frennn, in the sandbox', () => {
+  // Stands in for a provider, inside the sandbox: asked to write, it calls the write tool, then
+  // says it is done. Asked anything else, it says how much of the conversation it was sent.
+  const PROVIDER = `require('http').createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d)).on('end', () => {
+    const { messages } = JSON.parse(body);
+    const last = messages.at(-1);
+    const delta = last.role === 'tool' ? { content: 'Done.' }
+      : last.content.includes('Write') ? { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write', arguments: JSON.stringify({ path: 'hi.txt', content: 'hi' }) } }] }
+      : { content: 'I was sent ' + messages.length + ' messages.' };
+    res.end('data: ' + JSON.stringify({ choices: [{ delta }] }) + '\\n\\ndata: [DONE]\\n\\n');
+  });
+}).listen(8099, '127.0.0.1', () => console.log('ready'));`;
+  const name = `${PREFIX}-frennn`;
+  const volumes = { home: `${PREFIX}-home8`, workspace: `${PREFIX}-work15` };
+
+  // A fresh sandbox on the same volumes, with the provider and frennn running in it.
+  async function start() {
+    await sb.remove(name);
+    await sb.create(name, volumes);
+    await sb.start(name);
+    const provider = await sb.spawn(name, ['node', '-e', PROVIDER]);
+    await new Promise((ready) => provider.output.once('data', ready));
+    const said: string[] = [];
+    const asked: unknown[] = [];
+    const acp = connectAcp(
+      await sb.spawn(name, ['env', 'NODE_USE_ENV_PROXY=1', 'node', '/opt/frennn/main.ts'], new PassThrough()),
+      {
+        onUpdate: (update) => {
+          const { text } = (update.content ?? {}) as { text?: string };
+          if (update.sessionUpdate === 'agent_message_chunk' && text) said.push(text);
+        },
+        onPermission: (request) => {
+          asked.push(request.toolCall?.title);
+          return 'allow';
+        },
+        onQuestion: () => ({ action: 'cancel' }),
+      },
+    );
+    await acp.call('initialize', {
+      protocolVersion: 1,
+      _meta: {
+        provider: {
+          local: {
+            options: { baseURL: 'http://127.0.0.1:8099/v1', apiKey: 'sk-test' },
+            models: { test: {} },
+          },
+        },
+      },
+    });
+    const prompt = (sessionId: unknown, text: string) =>
+      acp.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+    return { acp, said, asked, prompt };
+  }
+
+  it('asks before a write, writes it, and remembers the conversation in a new sandbox', async () => {
+    try {
+      const first = await start();
+      const { sessionId } = await first.acp.call('session/new', { cwd: '/workspace', mcpServers: [] });
+      expect(await first.prompt(sessionId, 'Write hi to a file')).toEqual({ stopReason: 'end_turn' });
+      expect([first.asked, first.said]).toEqual([['Write hi.txt'], ['Done.']]);
+      expect((await sb.exec(name, ['cat', '/workspace/hi.txt'])).output).toBe('hi');
+
+      const second = await start();
+      await second.acp.call('session/resume', { sessionId, cwd: '/workspace', mcpServers: [] });
+      await second.prompt(sessionId, 'How much do you remember?');
+      // The first turn's four, the new one, and what frennn is told it is.
+      expect(second.said).toEqual(['I was sent 6 messages.']);
+    } finally {
+      await sb.remove(name);
+    }
+  }, 120_000);
 });
 
 describe('first launches', () => {

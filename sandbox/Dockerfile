@@ -15,6 +15,8 @@ RUN npm install -g \
 RUN useradd --create-home --uid 1001 agent && mkdir /workspace && chown agent:agent /workspace
 
 COPY entrypoint.sh firewall.sh proxy.mjs /usr/local/bin/
+# frennn, frencrew's own harness. Node runs its TypeScript as it is.
+COPY harness /opt/frennn
 RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/firewall.sh
 
 USER agent
