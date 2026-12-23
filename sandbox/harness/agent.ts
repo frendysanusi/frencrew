@@ -137,10 +137,33 @@ export function serve(
       } catch {
         throw new RpcError(-32002);
       }
-      const messages = saved
+      const kept = saved
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line) as Message);
+      // A sandbox that stopped in the middle of a turn left calls without an answer, which a
+      // provider refuses. Each gets one here, and is not run again.
+      const messages: Message[] = [];
+      for (let at = 0; at < kept.length; at++) {
+        const message = kept[at] as Message;
+        messages.push(message);
+        if (message.role !== 'assistant') continue;
+        const answered = new Set<string>();
+        for (let next = kept[at + 1]; next?.role === 'tool'; next = kept[at + 1]) {
+          messages.push(next);
+          answered.add(next.tool_call_id);
+          at++;
+        }
+        for (const call of message.tool_calls ?? []) {
+          if (!answered.has(call.id)) {
+            messages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              content: 'Interrupted before it finished.',
+            });
+          }
+        }
+      }
       return options(await open(id, params, messages));
     },
     'session/set_config_option'(params) {

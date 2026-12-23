@@ -41,13 +41,19 @@ const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), 'frennn-')));
 const allow: AcpHandlers['onPermission'] = () => 'allow';
 
 // The harness, driven by the server's own ACP client, with a provider that gives `replies` in turn.
-async function start(replies: Reply[], onPermission = allow, home = tmp(), work = tmp()) {
+async function start(
+  replies: Reply[],
+  onPermission = allow,
+  home = tmp(),
+  work = tmp(),
+  wait: (ms: number) => Promise<unknown> = async () => {},
+) {
   const toAgent = new PassThrough();
   const fromAgent = new PassThrough();
   const requests: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
   serve(toAgent, fromAgent, {
     home,
-    wait: async () => {},
+    wait,
     fetch: (async (url: string, init: RequestInit) => {
       requests.push({
         url,
@@ -131,7 +137,7 @@ describe('harness', () => {
     expect(readFileSync(join(h.work, 'a/note.txt'), 'utf8')).toBe('one\n');
     expect(asked).toMatchObject([
       {
-        toolCall: { toolCallId: 'call-1', title: 'Write a/note.txt' },
+        toolCall: { toolCallId: expect.any(String), title: 'Write a/note.txt' },
         options: [{ kind: 'allow_once' }, { kind: 'allow_always' }, { kind: 'reject_once' }],
       },
     ]);
@@ -260,10 +266,10 @@ describe('harness', () => {
   });
 
   it('says what went wrong when the provider refuses or cannot be reached', async () => {
-    const h = await start([new Response('{"error":"bad key"}', { status: 401 })]);
+    const h = await start([new Response('{"error":"bad key sk-test"}', { status: 401 })]);
     const { sessionId } = await h.open();
     await h.prompt(sessionId, 'Hi');
-    expect(h.said()).toBe('The provider answered 401. {"error":"bad key"}');
+    expect(h.said()).toBe('The provider answered 401. {"error":"bad key (key)"}');
     h.updates.length = 0;
     await h.prompt(sessionId, 'Hi');
     expect(h.said()).toBe('The provider could not be reached: connection refused');
@@ -350,6 +356,95 @@ describe('harness', () => {
   });
 });
 
+describe('harness, when things go wrong', () => {
+  it('answers a call whose arguments a tool refuses, and one named like a built-in', async () => {
+    const h = await start([
+      stream(call('bash', {}, 'c1', 0), call('constructor', {}, 'c2', 1)),
+      says('Sorry.'),
+    ]);
+    const { sessionId } = await h.open();
+    expect(await h.prompt(sessionId, 'Go')).toEqual({ stopReason: 'end_turn' });
+    expect(
+      h
+        .sent(1)
+        .slice(3)
+        .map((m) => m.content),
+    ).toEqual(['`command` must be text.', 'There is no tool named constructor.']);
+  });
+
+  it('keeps apart two calls that the provider gave one id', async () => {
+    const h = await start([
+      stream(call('glob', { pattern: '*' })),
+      stream(call('glob', { pattern: '*.md' })),
+      says('Nothing.'),
+    ]);
+    const { sessionId } = await h.open();
+    await h.prompt(sessionId, 'Look');
+    expect(h.items().map((item) => item.kind === 'tool' && item.title)).toEqual([
+      'Find *',
+      'Find *.md',
+      false,
+    ]);
+  });
+
+  it('shows a refusal, and says so when the model gives nothing', async () => {
+    const h = await start([
+      stream({ choices: [{ delta: { refusal: 'I cannot help with that.' } }] }),
+      stream(),
+    ]);
+    const { sessionId } = await h.open();
+    await h.prompt(sessionId, 'Hi');
+    expect(h.said()).toBe('I cannot help with that.');
+    h.updates.length = 0;
+    await h.prompt(sessionId, 'Hi');
+    expect(h.said()).toBe('The model gave no answer.');
+  });
+
+  it('never shows the key, also when the provider quotes it in a stream', async () => {
+    const h = await start([stream({ error: { message: 'No such key: sk-test' } })]);
+    const { sessionId } = await h.open();
+    await h.prompt(sessionId, 'Hi');
+    expect(h.said()).toBe('The provider stopped: No such key: (key)');
+  });
+
+  it('stops while it waits for the provider to allow more requests', async () => {
+    const limited = new Response('', { status: 429, headers: { 'retry-after': '30' } });
+    const h = await start([limited], allow, tmp(), tmp(), () => new Promise(() => {}));
+    const { sessionId } = await h.open();
+    const turn = h.prompt(sessionId, 'Hi');
+    await expect.poll(() => h.requests.length).toBe(1);
+    h.acp.notify('session/cancel', { sessionId });
+    expect(await turn).toEqual({ stopReason: 'cancelled' });
+    expect(h.requests).toHaveLength(1);
+  });
+
+  it('resumes a conversation whose sandbox stopped in the middle of a call', async () => {
+    const first = await start(
+      [
+        stream(
+          call('write', { path: 'a.txt', content: 'a' }, 'c1', 0),
+          call('read', { path: 'a.txt' }, 'c2', 1),
+        ),
+      ],
+      () => new Promise(() => {}),
+    );
+    const { sessionId } = await first.open();
+    void first.prompt(sessionId, 'Write');
+    await expect.poll(() => first.updates.some((u) => u.sessionUpdate === 'tool_call')).toBe(true);
+
+    const second = await start([says('Where were we?')], allow, first.home, first.work);
+    await second.open(sessionId);
+    await second.prompt(sessionId, 'Go on');
+    expect(second.sent(0).slice(2)).toEqual([
+      expect.objectContaining({ role: 'assistant' }),
+      { role: 'tool', tool_call_id: 'c1', content: 'Interrupted before it finished.' },
+      { role: 'tool', tool_call_id: 'c2', content: 'Interrupted before it finished.' },
+      { role: 'user', content: 'Go on' },
+    ]);
+    expect(existsSync(join(second.work, 'a.txt'))).toBe(false);
+  });
+});
+
 describe('harness tools', () => {
   const context = (root: string) => ({ root, signal: new AbortController().signal });
   const run = (name: string, args: Record<string, unknown>, root: string) =>
@@ -368,16 +463,24 @@ describe('harness tools', () => {
     await expect(run('write', { path: 'dangling', content: 'x' }, root)).rejects.toThrow('outside');
     expect(existsSync(join(outside, 'missing.txt'))).toBe(false);
     await expect(run('glob', { pattern: '../*' }, root)).rejects.toThrow('inside the workspace');
+    writeFileSync(join(outside, 'secret.txt'), '');
+    writeFileSync(join(root, 'mine.txt'), '');
+    expect(await run('glob', { pattern: 'out/*' }, root)).toEqual({ output: 'No files match.' });
+    expect(await run('glob', { pattern: '{..,.}/*.txt' }, root)).toEqual({ output: 'mine.txt' });
   });
 
   it('edits only text that appears exactly once', async () => {
     const root = tmp();
     writeFileSync(join(root, 'a.txt'), 'one two two');
     await expect(run('edit', { path: 'a.txt', old: 'two', new: 'x' }, root)).rejects.toThrow(
-      'appears 2 times',
+      'appears more than once',
     );
     await expect(run('edit', { path: 'a.txt', old: 'six', new: 'x' }, root)).rejects.toThrow(
       'is not in a.txt',
+    );
+    writeFileSync(join(root, 'b.txt'), 'aaa');
+    await expect(run('edit', { path: 'b.txt', old: 'aa', new: 'x' }, root)).rejects.toThrow(
+      'appears more than once',
     );
     const result = await run('edit', { path: 'a.txt', old: 'one', new: '$& $1' }, root);
     expect(result.diff).toMatchObject({ oldText: 'one two two', newText: '$& $1 two two' });
@@ -391,6 +494,8 @@ describe('harness tools', () => {
       output: 'l2\nl3\n… (1 more lines)',
     });
     expect(await run('read', { path: 'a.txt' }, root)).toEqual({ output: 'l1\nl2\nl3\nl4' });
+    writeFileSync(join(root, 'big.log'), Buffer.alloc(10 * 2 ** 20 + 1));
+    await expect(run('read', { path: 'big.log' }, root)).rejects.toThrow('over 10 MB');
   });
 
   it('runs a command, with its exit code and a time limit', async () => {
@@ -400,10 +505,12 @@ describe('harness tools', () => {
       failed: false,
     });
     expect(await run('bash', { command: 'exit 3' }, root)).toEqual({ output: 'Exit code 3.', failed: true });
-    expect(await run('bash', { command: 'sleep 30', timeout: 0.2 }, root)).toEqual({
-      output: 'Stopped after 0.2 seconds.',
-      failed: true,
-    });
+    for (const command of ['sleep 30', 'sleep 30 &']) {
+      expect(await run('bash', { command, timeout: 0.2 }, root)).toEqual({
+        output: 'Stopped after 0.2 seconds.',
+        failed: true,
+      });
+    }
   });
 
   it('finds files by name, without what git and npm keep', async () => {

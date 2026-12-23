@@ -30,6 +30,8 @@ export async function complete(
 ) {
   const { baseURL, apiKey } = provider.options ?? {};
   if (!baseURL) throw new ProviderError('This provider has no base URL.');
+  // A provider may quote the key it was sent, and what it says is shown and kept.
+  const clean = (said: string) => (apiKey ? said.replaceAll(apiKey, '(key)') : said);
   const ask = () =>
     send(`${baseURL.replace(/\/+$/, '')}/chat/completions`, {
       method: 'POST',
@@ -41,12 +43,14 @@ export async function complete(
   if (res.status === 429) {
     // Free models are rate limited by the minute, so one wait is often enough.
     const seconds = Number(res.headers.get('retry-after'));
-    await wait(Math.min(seconds > 0 ? seconds * 1000 : 5000, MAX_WAIT_MS));
-    signal.throwIfAborted();
+    await Promise.race([
+      wait(Math.min(seconds > 0 ? seconds * 1000 : 5000, MAX_WAIT_MS)),
+      new Promise((_, stop) => signal.addEventListener('abort', () => stop(signal.reason), { once: true })),
+    ]);
     res = await ask();
   }
   if (!res.ok || !res.body) {
-    const said = (await res.text().catch(() => '')).slice(0, 500);
+    const said = clean(await res.text().catch(() => '')).slice(0, 500);
     throw new ProviderError(
       res.status === 429
         ? `The provider's request limit is reached (429). Try again later. ${said}`
@@ -72,11 +76,13 @@ export async function complete(
       }
       const failed = (chunk.error as { message?: unknown } | undefined)?.message;
       if (chunk.error)
-        throw new ProviderError(`The provider stopped: ${String(failed ?? 'no reason given')}`);
+        throw new ProviderError(`The provider stopped: ${clean(String(failed ?? 'no reason given'))}`);
       const delta = (chunk.choices as { delta?: Record<string, unknown> }[] | undefined)?.[0]?.delta;
-      if (typeof delta?.content === 'string' && delta.content) {
-        content += delta.content;
-        onText(delta.content);
+      // A refusal comes in a field of its own, and is the answer.
+      for (const said of [delta?.content, delta?.refusal]) {
+        if (typeof said !== 'string' || !said) continue;
+        content += said;
+        onText(said);
       }
       // A call arrives in pieces: its id and name once, its arguments a few characters at a time.
       for (const part of (delta?.tool_calls as Record<string, unknown>[] | undefined) ?? []) {

@@ -1,10 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
-import { glob, lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { glob, lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 const MAX_OUTPUT = 30_000;
 const MAX_LINES = 2000;
 const MAX_FOUND = 500;
+const MAX_FILE = 10 * 2 ** 20;
 const BASH_MS = 120_000;
 
 const cap = (text: string) => (text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n… (cut)` : text);
@@ -70,7 +71,12 @@ export const TOOLS: Record<string, Tool> = {
     asks: false,
     title: (args) => `Read ${String(args.path)}`,
     async run(args, { root }) {
-      const lines = (await readFile(await locate(root, text(args, 'path')), 'utf8')).split('\n');
+      const full = await locate(root, text(args, 'path'));
+      // The whole file is loaded to count its lines, which a huge log would not survive.
+      if ((await stat(full)).size > MAX_FILE) {
+        throw new Error('That file is over 10 MB. Search it with grep, or read a part with a command.');
+      }
+      const lines = (await readFile(full, 'utf8')).split('\n');
       const from = Math.max(1, Number(args.offset) || 1);
       const count = Math.min(MAX_LINES, Number(args.limit) || MAX_LINES);
       const shown = lines.slice(from - 1, from - 1 + count);
@@ -115,11 +121,11 @@ export const TOOLS: Record<string, Tool> = {
       if (typeof args.new !== 'string') throw new Error('`new` must be text.');
       const full = await locate(root, path);
       const oldText = await readFile(full, 'utf8');
-      const found = oldText.split(old).length - 1;
-      if (found !== 1) {
+      const at = oldText.indexOf(old);
+      if (at < 0 || oldText.indexOf(old, at + 1) >= 0) {
         throw new Error(
-          found
-            ? `\`old\` appears ${found} times in ${path}. Include more of the lines around it.`
+          at >= 0
+            ? `\`old\` appears more than once in ${path}. Include more of the lines around it.`
             : `\`old\` is not in ${path}.`,
         );
       }
@@ -166,7 +172,10 @@ export const TOOLS: Record<string, Tool> = {
           clearTimeout(timer);
           signal.removeEventListener('abort', stopped);
           const note = error?.message ?? (why || (code ? `Exit code ${code}.` : ''));
-          done({ output: [cap(output).trimEnd(), note].filter(Boolean).join('\n'), failed: code !== 0 });
+          done({
+            output: [cap(output).trimEnd(), note].filter(Boolean).join('\n'),
+            failed: code !== 0 || why !== '',
+          });
         };
         child.on('error', (error) => end(null, error));
         child.on('close', (code) => end(code));
@@ -195,7 +204,7 @@ export const TOOLS: Record<string, Tool> = {
           // ripgrep exits with 1 when nothing matched.
           if (error && error.code !== 1)
             return done({ output: stderr.trim() || error.message, failed: true });
-          done({ output: cap(stdout.trimEnd()) || 'No matches.' });
+          done({ output: cap(stdout.trimEnd().replace(/^\.\//gm, '')) || 'No matches.' });
         });
       });
     },
@@ -214,6 +223,8 @@ export const TOOLS: Record<string, Tool> = {
       const cwd = await locate(root, optional(args, 'path') ?? '.');
       const found: string[] = [];
       for await (const path of glob(pattern, { cwd, exclude: ['**/node_modules/**', '**/.git/**'] })) {
+        // A link, or a pattern that expands to `..`, can lead out. What it finds there is not listed.
+        if (!(await locate(root, join(cwd, path)).catch(() => null))) continue;
         if (found.push(path) > MAX_FOUND) break;
       }
       const cut = found.length > MAX_FOUND;

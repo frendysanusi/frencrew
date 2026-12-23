@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   type Asking,
   complete,
@@ -38,7 +39,9 @@ const system = (root: string): Message => ({
 
 async function run(call: ToolCall, turn: Turn): Promise<Result> {
   const { name } = call.function;
-  const tool = TOOLS[name];
+  const tool = Object.hasOwn(TOOLS, name) ? TOOLS[name] : undefined;
+  // Providers number their calls from the start in each answer, and the conversation needs each apart.
+  const id = randomUUID();
   let args: Record<string, unknown> | undefined;
   try {
     const parsed: unknown = JSON.parse(call.function.arguments || '{}');
@@ -50,7 +53,7 @@ async function run(call: ToolCall, turn: Turn): Promise<Result> {
   const title = tool && args ? tool.title(args) : name || 'Tool';
   turn.update({
     sessionUpdate: 'tool_call',
-    toolCallId: call.id,
+    toolCallId: id,
     title,
     kind: tool?.kind ?? 'other',
     status: 'pending',
@@ -60,15 +63,19 @@ async function run(call: ToolCall, turn: Turn): Promise<Result> {
   if (!tool) result = { output: `There is no tool named ${name}.`, failed: true };
   else if (!args)
     result = { output: 'The arguments were not a JSON object. Send the call again.', failed: true };
-  else if (tool.asks && !(await turn.permit({ id: call.id, tool: name, title }))) {
+  else if (tool.asks && !(await turn.permit({ id, tool: name, title }))) {
     result = { output: 'The user did not allow this.', failed: true };
   } else {
-    turn.update({ sessionUpdate: 'tool_call_update', toolCallId: call.id, status: 'in_progress' });
-    result = await tool.run(args, turn).catch((error: Error) => ({ output: error.message, failed: true }));
+    turn.update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' });
+    try {
+      result = await tool.run(args, turn);
+    } catch (error) {
+      result = { output: (error as Error).message, failed: true };
+    }
   }
   turn.update({
     sessionUpdate: 'tool_call_update',
-    toolCallId: call.id,
+    toolCallId: id,
     status: result.failed ? 'failed' : 'completed',
     rawOutput: result.output,
     ...(result.diff && { content: [{ type: 'diff', ...result.diff }] }),
@@ -101,7 +108,10 @@ export async function runTurn(turn: Turn): Promise<StopReason> {
     }
     const calls = answer.toolCalls;
     turn.save({ role: 'assistant', content: answer.content, ...(calls.length && { tool_calls: calls }) });
-    if (!calls.length) return 'end_turn';
+    if (!calls.length) {
+      if (!answer.content) say('The model gave no answer.');
+      return 'end_turn';
+    }
     // Every call gets an answer, even after Stop: providers refuse a conversation with one missing.
     for (const call of calls) {
       const result = signal.aborted ? { output: 'Stopped.' } : await run(call, turn);
