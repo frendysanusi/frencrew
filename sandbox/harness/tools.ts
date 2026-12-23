@@ -56,6 +56,14 @@ export async function locate(root: string, path: string) {
   }
 }
 
+// Files are loaded whole, which a huge one would not survive.
+async function load(full: string) {
+  if ((await stat(full)).size > MAX_FILE) {
+    throw new Error('That file is over 10 MB. Search it with grep, or work on it with a command.');
+  }
+  return readFile(full, 'utf8');
+}
+
 const string = { type: 'string' };
 const number = { type: 'number' };
 
@@ -71,12 +79,7 @@ export const TOOLS: Record<string, Tool> = {
     asks: false,
     title: (args) => `Read ${String(args.path)}`,
     async run(args, { root }) {
-      const full = await locate(root, text(args, 'path'));
-      // The whole file is loaded to count its lines, which a huge log would not survive.
-      if ((await stat(full)).size > MAX_FILE) {
-        throw new Error('That file is over 10 MB. Search it with grep, or read a part with a command.');
-      }
-      const lines = (await readFile(full, 'utf8')).split('\n');
+      const lines = (await load(await locate(root, text(args, 'path')))).split('\n');
       const from = Math.max(1, Number(args.offset) || 1);
       const count = Math.min(MAX_LINES, Number(args.limit) || MAX_LINES);
       const shown = lines.slice(from - 1, from - 1 + count);
@@ -94,11 +97,15 @@ export const TOOLS: Record<string, Tool> = {
     kind: 'edit',
     asks: true,
     title: (args) => `Write ${String(args.path)}`,
-    async run(args, { root }) {
+    async run(args, { root, signal }) {
       const path = text(args, 'path');
       if (typeof args.content !== 'string') throw new Error('`content` must be text.');
       const full = await locate(root, path);
-      const oldText = await readFile(full, 'utf8').catch(() => null);
+      const oldText = await load(full).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      signal.throwIfAborted();
       await mkdir(dirname(full), { recursive: true });
       await writeFile(full, args.content);
       return { output: `Wrote ${path}.`, diff: { path: full, oldText, newText: args.content } };
@@ -115,12 +122,12 @@ export const TOOLS: Record<string, Tool> = {
     kind: 'edit',
     asks: true,
     title: (args) => `Edit ${String(args.path)}`,
-    async run(args, { root }) {
+    async run(args, { root, signal }) {
       const path = text(args, 'path');
       const old = text(args, 'old');
       if (typeof args.new !== 'string') throw new Error('`new` must be text.');
       const full = await locate(root, path);
-      const oldText = await readFile(full, 'utf8');
+      const oldText = await load(full);
       const at = oldText.indexOf(old);
       if (at < 0 || oldText.indexOf(old, at + 1) >= 0) {
         throw new Error(
@@ -130,6 +137,7 @@ export const TOOLS: Record<string, Tool> = {
         );
       }
       const newText = oldText.replace(old, () => args.new as string);
+      signal.throwIfAborted();
       await writeFile(full, newText);
       return { output: `Edited ${path}.`, diff: { path: full, oldText, newText } };
     },
@@ -224,7 +232,8 @@ export const TOOLS: Record<string, Tool> = {
       const found: string[] = [];
       for await (const path of glob(pattern, { cwd, exclude: ['**/node_modules/**', '**/.git/**'] })) {
         // A link, or a pattern that expands to `..`, can lead out. What it finds there is not listed.
-        if (!(await locate(root, join(cwd, path)).catch(() => null))) continue;
+        const full = await locate(root, join(cwd, path)).catch(() => null);
+        if (!full || !(await stat(full)).isFile()) continue;
         if (found.push(path) > MAX_FOUND) break;
       }
       const cut = found.length > MAX_FOUND;

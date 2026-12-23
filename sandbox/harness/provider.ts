@@ -61,6 +61,7 @@ export async function complete(
   let content = '';
   const calls: ToolCall[] = [];
   let pending = '';
+  let cut = false;
   for await (const piece of res.body.pipeThrough(new TextDecoderStream())) {
     pending += piece;
     const lines = pending.split('\n');
@@ -77,7 +78,11 @@ export async function complete(
       const failed = (chunk.error as { message?: unknown } | undefined)?.message;
       if (chunk.error)
         throw new ProviderError(`The provider stopped: ${clean(String(failed ?? 'no reason given'))}`);
-      const delta = (chunk.choices as { delta?: Record<string, unknown> }[] | undefined)?.[0]?.delta;
+      const choice = (
+        chunk.choices as { delta?: Record<string, unknown>; finish_reason?: unknown }[] | undefined
+      )?.[0];
+      if (choice?.finish_reason === 'length') cut = true;
+      const delta = choice?.delta;
       // A refusal comes in a field of its own, and is the answer.
       for (const said of [delta?.content, delta?.refusal]) {
         if (typeof said !== 'string' || !said) continue;
@@ -95,6 +100,12 @@ export async function complete(
         if (typeof fn?.arguments === 'string') call.function.arguments += fn.arguments;
       }
     }
+  }
+  if (cut) {
+    // A call that was cut off has half its arguments, so none is run.
+    const note = "\n\n(Cut off at the model's length limit.)";
+    onText(note);
+    return { content: content + note, toolCalls: [] };
   }
   const toolCalls = calls.filter(Boolean);
   for (const call of toolCalls) call.id ||= randomUUID();

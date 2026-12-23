@@ -50,7 +50,12 @@ async function run(call: ToolCall, turn: Turn): Promise<Result> {
   } catch {
     // Said to the model below, which then sends the call again.
   }
-  const title = tool && args ? tool.title(args) : name || 'Tool';
+  let title = name || 'Tool';
+  try {
+    if (tool && args) title = tool.title(args);
+  } catch {
+    // Arguments that cannot even be shown. The tool refuses them below.
+  }
   turn.update({
     sessionUpdate: 'tool_call',
     toolCallId: id,
@@ -99,10 +104,12 @@ export async function runTurn(turn: Turn): Promise<StopReason> {
       });
     } catch (error) {
       if (signal.aborted) return 'cancelled';
+      // The error's own text is not shown: Node quotes the key in it when the key cannot be sent.
+      const code = ((error as Error).cause as { code?: unknown } | undefined)?.code;
       say(
         error instanceof ProviderError
           ? error.message
-          : `The provider could not be reached: ${(error as Error).message}`,
+          : `The provider could not be reached${typeof code === 'string' ? ` (${code})` : ''}.`,
       );
       return 'end_turn';
     }

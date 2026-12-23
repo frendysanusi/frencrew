@@ -140,7 +140,14 @@ export function serve(
       const kept = saved
         .split('\n')
         .filter(Boolean)
-        .map((line) => JSON.parse(line) as Message);
+        .flatMap((line) => {
+          try {
+            return [JSON.parse(line) as Message];
+          } catch {
+            // The last line, when the sandbox stopped while it was being written.
+            return [];
+          }
+        });
       // A sandbox that stopped in the middle of a turn left calls without an answer, which a
       // provider refuses. Each gets one here, and is not run again.
       const messages: Message[] = [];

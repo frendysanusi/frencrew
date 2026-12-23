@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -272,7 +280,7 @@ describe('harness', () => {
     expect(h.said()).toBe('The provider answered 401. {"error":"bad key (key)"}');
     h.updates.length = 0;
     await h.prompt(sessionId, 'Hi');
-    expect(h.said()).toBe('The provider could not be reached: connection refused');
+    expect(h.said()).toBe('The provider could not be reached.');
   });
 
   it('stops a running command', async () => {
@@ -400,6 +408,38 @@ describe('harness, when things go wrong', () => {
     expect(h.said()).toBe('The model gave no answer.');
   });
 
+  it('says when an answer was cut off, and runs no call from it', async () => {
+    const h = await start([
+      stream({ choices: [{ delta: { content: 'I will' } }] }, call('write', '{"path":"a.txt","cont'), {
+        choices: [{ delta: {}, finish_reason: 'length' }],
+      }),
+    ]);
+    const { sessionId } = await h.open();
+    expect(await h.prompt(sessionId, 'Write')).toEqual({ stopReason: 'end_turn' });
+    expect(h.said()).toBe("I will\n\n(Cut off at the model's length limit.)");
+    expect(h.items()).toHaveLength(1);
+  });
+
+  it('answers a call whose arguments cannot even be shown, and skips a half-written line on resume', async () => {
+    const first = await start([stream(call('read', { path: { toString: 42 } })), says('Sorry.')]);
+    const { sessionId } = await first.open();
+    expect(await first.prompt(sessionId, 'Read')).toEqual({ stopReason: 'end_turn' });
+    expect(first.sent(1)[3]?.content).toBe('`path` must be text.');
+
+    appendFileSync(join(first.home, '.frennn/sessions', `${sessionId}.jsonl`), '{"role":"assist');
+    const second = await start([says('Yes.')], allow, first.home, first.work);
+    await second.open(sessionId);
+    await second.prompt(sessionId, 'Still there?');
+    expect(second.sent(0).map((m) => m.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'tool',
+      'assistant',
+      'user',
+    ]);
+  });
+
   it('never shows the key, also when the provider quotes it in a stream', async () => {
     const h = await start([stream({ error: { message: 'No such key: sk-test' } })]);
     const { sessionId } = await h.open();
@@ -447,6 +487,20 @@ describe('harness, when things go wrong', () => {
 
 describe('harness tools', () => {
   const context = (root: string) => ({ root, signal: new AbortController().signal });
+
+  it('writes nothing once the turn was stopped', async () => {
+    const root = tmp();
+    writeFileSync(join(root, 'a.txt'), 'a');
+    const stopped = { root, signal: AbortSignal.abort() };
+    await expect(
+      (TOOLS.write as (typeof TOOLS)[string]).run({ path: 'b.txt', content: 'b' }, stopped),
+    ).rejects.toThrow();
+    await expect(
+      (TOOLS.edit as (typeof TOOLS)[string]).run({ path: 'a.txt', old: 'a', new: 'b' }, stopped),
+    ).rejects.toThrow();
+    expect(existsSync(join(root, 'b.txt'))).toBe(false);
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a');
+  });
   const run = (name: string, args: Record<string, unknown>, root: string) =>
     (TOOLS[name] as (typeof TOOLS)[string]).run(args, context(root));
 
@@ -495,7 +549,13 @@ describe('harness tools', () => {
     });
     expect(await run('read', { path: 'a.txt' }, root)).toEqual({ output: 'l1\nl2\nl3\nl4' });
     writeFileSync(join(root, 'big.log'), Buffer.alloc(10 * 2 ** 20 + 1));
-    await expect(run('read', { path: 'big.log' }, root)).rejects.toThrow('over 10 MB');
+    for (const [tool, args] of [
+      ['read', {}],
+      ['write', { content: 'x' }],
+      ['edit', { old: 'a', new: 'b' }],
+    ] as const) {
+      await expect(run(tool, { path: 'big.log', ...args }, root)).rejects.toThrow('over 10 MB');
+    }
   });
 
   it('runs a command, with its exit code and a time limit', async () => {
@@ -520,6 +580,7 @@ describe('harness tools', () => {
     await run('write', { path: 'src/e.ts', content: '' }, root);
     expect(await run('glob', { pattern: '**/*.ts' }, root)).toEqual({ output: 'a.ts\nb.ts\nsrc/e.ts' });
     expect(await run('glob', { pattern: '*.rs' }, root)).toEqual({ output: 'No files match.' });
+    expect(await run('glob', { pattern: '**/*' }, root)).toEqual({ output: 'a.ts\nb.ts\nc.md\nsrc/e.ts' });
   });
 
   const ripgrep = (() => {
