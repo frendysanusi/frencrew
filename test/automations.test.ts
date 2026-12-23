@@ -194,10 +194,9 @@ describe('automations', () => {
       { harness: 'frennn', approvals: 'full', effort: null },
     ]);
     expect(await refused({ harness: 'frennn', model: 'llama' })).toBe(400);
-    // frennn loads no skills, so its run is told what the report skill asks for.
+    // frennn loads the report skill itself, like the CLIs.
     await t.call('POST', `/${frennn.body.id}/run`);
-    expect(t.started.at(-1)?.text).toContain('`REPORT: nothing` only when');
-    expect(t.started.at(-1)?.text).not.toContain('description:');
+    expect(t.started.at(-1)?.text).toBe('Anything new?\n\nWhen you are done, finish with the report skill.');
     expect(await refused({ harness: 'other' })).toBe(400);
     const edited = await t.call('PATCH', `/${codex.body.id}`, { time: '18:30' });
     expect(edited.body).toMatchObject({ name: 'Morning check', time: '18:30', days: [1, 5] });

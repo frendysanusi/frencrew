@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { runTurn, type Turn } from './loop.ts';
 import type { Message, Provider } from './provider.ts';
+import { findSkills } from './tools.ts';
 
 type Session = {
   id: string;
@@ -214,6 +215,7 @@ export function serve(
           model: session.model.slice(at + 1),
           messages: session.messages,
           root: session.root,
+          skills: await findSkills(join(home, '.frennn', 'skills')),
           signal: running.signal,
           save,
           update: (update) => send({ method: 'session/update', params: { sessionId: session.id, update } }),
