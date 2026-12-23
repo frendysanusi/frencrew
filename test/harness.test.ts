@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -13,7 +14,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { serve } from '../sandbox/harness/agent.ts';
-import { locate, TOOLS } from '../sandbox/harness/tools.ts';
+import { findSkills, locate, TOOLS } from '../sandbox/harness/tools.ts';
 import { AcpError, type AcpHandlers, connectAcp } from '../src/server/acp.ts';
 import { finish, newTurn, translate } from '../src/server/translate.ts';
 
@@ -103,7 +104,10 @@ async function start(
       .join('');
   // The conversation as the provider was sent it in request number `at`.
   const sent = (at: number) => (requests[at]?.body.messages ?? []) as { role: string; content: string }[];
-  return { acp, home, work, requests, updates, open, prompt, items, said, sent };
+  // The names of the tools the provider was offered in request number `at`.
+  const tools = (at: number) =>
+    ((requests[at]?.body.tools ?? []) as { function: { name: string } }[]).map((tool) => tool.function.name);
+  return { acp, home, work, requests, updates, open, prompt, items, said, sent, tools };
 }
 
 describe('harness', () => {
@@ -126,9 +130,8 @@ describe('harness', () => {
     expect(request?.headers.authorization).toBe('Bearer sk-test');
     expect(request?.body).toMatchObject({ model: 'meta/llama:free', stream: true });
     expect(h.sent(0).map((m) => m.role)).toEqual(['system', 'user']);
-    expect(request?.body).toMatchObject({
-      tools: Object.keys(TOOLS).map((name) => ({ function: { name } })),
-    });
+    // Every tool but the one for skills, of which this conversation has none.
+    expect(h.tools(0)).toEqual(Object.keys(TOOLS).filter((name) => name !== 'skill'));
   });
 
   it('writes a file once the user allows it, and tells the model what happened', async () => {
@@ -409,6 +412,62 @@ describe('harness, when things go wrong', () => {
     expect(h.said()).toBe('The model gave no answer.');
   });
 
+  it('tells the model which skills it has, and loads one when it asks', async () => {
+    const home = tmp();
+    const skill = join(home, '.frennn', 'skills', 'report');
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(
+      join(skill, 'SKILL.md'),
+      '---\nname: report\ndescription: >\n  Ends a run by saying\n  what it found.\n---\n\n# Report\n\nEnd with REPORT.\n',
+    );
+    writeFileSync(join(skill, 'more.md'), 'More.');
+    writeFileSync(join(home, 'secret.txt'), 'secret');
+    // A folder without a SKILL.md is not a skill.
+    mkdirSync(join(home, '.frennn', 'skills', 'empty'));
+    const asked: unknown[] = [];
+    const h = await start(
+      [
+        stream(
+          call('skill', { name: 'report' }, 'c1', 0),
+          call('skill', { name: 'report', file: 'more.md' }, 'c2', 1),
+          call('skill', { name: 'report', file: '../../../secret.txt' }, 'c3', 2),
+          call('skill', { name: 'empty' }, 'c4', 3),
+        ),
+        says('Done.'),
+      ],
+      (request) => {
+        asked.push(request);
+        return 'allow';
+      },
+      home,
+    );
+    const { sessionId } = await h.open();
+    await h.prompt(sessionId, 'Finish with the report skill.');
+    expect(h.sent(0)[0]?.content).toMatch(
+      /load it with the skill tool.*\n- report: Ends a run by saying what it found\.$/,
+    );
+    expect(h.tools(0)).toContain('skill');
+    expect(
+      h
+        .sent(1)
+        .slice(3)
+        .map((m) => m.content),
+    ).toEqual([
+      `This skill's folder is ${skill}.\n\n# Report\n\nEnd with REPORT.`,
+      'More.',
+      '../../../secret.txt is outside the workspace.',
+      'There is no skill named empty.',
+    ]);
+    // Reading a skill changes nothing, so nobody is asked.
+    expect(asked).toEqual([]);
+
+    // Without skills there is nothing to say about them, and no tool for them.
+    const none = await start([says('Hi.')]);
+    await none.prompt((await none.open()).sessionId, 'Hi');
+    expect(none.sent(0)[0]?.content).not.toContain('skill');
+    expect(none.tools(0)).not.toContain('skill');
+  });
+
   it('says when an answer was cut off, and runs no call from it', async () => {
     const h = await start([
       stream({ choices: [{ delta: { content: 'I will' } }] }, call('write', '{"path":"a.txt","cont'), {
@@ -572,6 +631,26 @@ describe('harness tools', () => {
         failed: true,
       });
     }
+  });
+
+  it('finds every skill but one too large to load, and names the folder of a long one first', async () => {
+    const folder = tmp();
+    const add = (name: string, body: string) => {
+      mkdirSync(join(folder, name));
+      writeFileSync(join(folder, name, 'SKILL.md'), `---\ndescription: ${name}\n---\n${body}`);
+    };
+    // frencrew's own `report` sorts after these, and is found all the same.
+    for (let i = 0; i < 60; i++) add(`a${String(i).padStart(2, '0')}`, 'Short.');
+    add('huge', 'x'.repeat(11 * 2 ** 20));
+    add('report', 'y'.repeat(40_000));
+    const skills = await findSkills(folder);
+    expect(skills.map((s) => s.name)).toEqual([...skills.slice(0, 60).map((s) => s.name), 'report']);
+    expect(skills).toHaveLength(61);
+
+    const skill = TOOLS.skill as (typeof TOOLS)[string];
+    const { output } = await skill.run({ name: 'report' }, { ...context(folder), skills });
+    expect(output.startsWith(`This skill's folder is ${skills[60]?.path}.\n\nyyy`)).toBe(true);
+    expect(output.endsWith('… (cut)')).toBe(true);
   });
 
   it('finds files by name, without what git and npm keep', async () => {

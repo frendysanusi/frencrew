@@ -38,6 +38,7 @@ Browser ──HTTP + WebSocket──▶ frencrew server (Node, 127.0.0.1)
 - **Network, Open:** a short-lived helper container joins the sandbox's network and sets iptables rules that block the LAN, the host and outside DNS. The sandbox itself runs as `agent` with every capability dropped, so it can't change them.
 - **Network, Offline:** the sandbox sits on an internal Docker network. Its only way out is a proxy that allows the hostnames of Claude, Codex and the providers you added.
 - **frennn:** the server hands it the providers and their keys over ACP when it starts, and it keeps them in memory. The server itself never calls a provider.
+- **Skills:** the sandbox links them into `~/.claude/skills`, `~/.codex/skills` and `~/.frennn/skills`. frennn tells the model their names and what each is for, and the model loads one with frennn's `skill` tool.
 
 ## Sandbox image
 - Built locally on first run, so it matches the machine's CPU (arm64 or amd64).

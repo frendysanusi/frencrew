@@ -135,7 +135,7 @@ describe("the user's own skills", () => {
 
     await start([skill('personal'), skill('company')]);
     // `report` is frencrew's own skill, which every sandbox gets.
-    for (const cli of ['.claude', '.codex']) {
+    for (const cli of ['.claude', '.codex', '.frennn']) {
       expect(await look(`ls ~/${cli}/skills`)).toBe('company\npersonal\nreport');
     }
     expect(await look('cat ~/.claude/skills/company/SKILL.md')).toContain('name: company');
@@ -305,14 +305,17 @@ describe('Offline network mode, with a read-only workspace', () => {
 
 describe('frennn, in the sandbox', () => {
   // Stands in for a provider, inside the sandbox: asked to write, it calls the write tool, then
-  // says it is done. Asked anything else, it says how much of the conversation it was sent.
-  const PROVIDER = `require('http').createServer((req, res) => {
+  // says it is done. Asked to report, it loads that skill if it was told of it, and says how the
+  // skill starts. Asked anything else, it says how much of the conversation it was sent.
+  const PROVIDER = `const tool = (name, args) => ({ tool_calls: [{ index: 0, id: 'c1', function: { name, arguments: JSON.stringify(args) } }] });
+require('http').createServer((req, res) => {
   let body = '';
   req.on('data', (d) => (body += d)).on('end', () => {
     const { messages } = JSON.parse(body);
     const last = messages.at(-1);
-    const delta = last.role === 'tool' ? { content: 'Done.' }
-      : last.content.includes('Write') ? { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write', arguments: JSON.stringify({ path: 'hi.txt', content: 'hi' }) } }] }
+    const delta = last.role === 'tool' ? { content: last.content.split('\\n').find((line) => line.startsWith('#')) ?? 'Done.' }
+      : last.content.includes('Write') ? tool('write', { path: 'hi.txt', content: 'hi' })
+      : last.content.includes('report') && messages[0].content.includes('- report: Ends a frencrew automation run') ? tool('skill', { name: 'report' })
       : { content: 'I was sent ' + messages.length + ' messages.' };
     res.end('data: ' + JSON.stringify({ choices: [{ delta }] }) + '\\n\\ndata: [DONE]\\n\\n');
   });
@@ -372,6 +375,17 @@ describe('frennn, in the sandbox', () => {
       await second.prompt(sessionId, 'How much do you remember?');
       // The first turn's four, the new one, and what frennn is told it is.
       expect(second.said).toEqual(['I was sent 6 messages.']);
+    } finally {
+      await sb.remove(name);
+    }
+  }, 120_000);
+
+  it('is told the skills of its sandbox, and loads one without asking', async () => {
+    try {
+      const { acp, prompt, said, asked } = await start();
+      const { sessionId } = await acp.call('session/new', { cwd: '/workspace', mcpServers: [] });
+      await prompt(sessionId, 'Finish with the report skill.');
+      expect([asked, said]).toEqual([[], ['# Report']]);
     } finally {
       await sb.remove(name);
     }

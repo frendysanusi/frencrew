@@ -7,7 +7,7 @@ import {
   ProviderError,
   type ToolCall,
 } from './provider.ts';
-import { type Result, TOOLS } from './tools.ts';
+import { type Result, type Skill, TOOLS } from './tools.ts';
 
 // simplification: a conversation longer than the model's window fails at the provider. Compact it
 // here when that starts to happen.
@@ -24,6 +24,8 @@ export type Turn = Pick<Asking, 'fetch' | 'wait'> & {
   // The conversation so far, ending with the user's new message. `save` adds to it.
   messages: Message[];
   root: string;
+  // The skills this conversation was given.
+  skills: Skill[];
   signal: AbortSignal;
   save: (message: Message) => void;
   // Sends one ACP `session/update`.
@@ -32,9 +34,13 @@ export type Turn = Pick<Asking, 'fetch' | 'wait'> & {
   permit: (call: { id: string; tool: string; title: string }) => Promise<boolean>;
 };
 
-const system = (root: string): Message => ({
+const system = ({ root, skills }: Turn): Message => ({
   role: 'system',
-  content: `You are a coding agent working in the folder ${root}. Use the tools to read, search and change files and to run commands, and do not guess at what a file holds. Paths are relative to that folder. Keep answers short. When the work is done, say what you changed.`,
+  content: `You are a coding agent working in the folder ${root}. Use the tools to read, search and change files and to run commands, and do not guess at what a file holds. Paths are relative to that folder. Keep answers short. When the work is done, say what you changed.${
+    skills.length
+      ? `\n\nSkills are instructions for a kind of task. When a task fits one, or the user names one, load it with the skill tool first and follow it:\n${skills.map((s) => `- ${s.name}: ${s.description}`).join('\n')}`
+      : ''
+  }`,
 });
 
 async function run(call: ToolCall, turn: Turn): Promise<Result> {
@@ -94,10 +100,11 @@ export async function runTurn(turn: Turn): Promise<StopReason | 'failed'> {
   const { signal } = turn;
   const say = (text: string) =>
     turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+  const specs = turn.skills.length ? SPECS : SPECS.filter((spec) => spec.function.name !== 'skill');
   for (let step = 0; step < MAX_STEPS; step++) {
     let answer: Awaited<ReturnType<typeof complete>>;
     try {
-      answer = await complete(turn.provider, turn.model, [system(turn.root), ...turn.messages], SPECS, {
+      answer = await complete(turn.provider, turn.model, [system(turn), ...turn.messages], specs, {
         signal,
         onText: say,
         fetch: turn.fetch,

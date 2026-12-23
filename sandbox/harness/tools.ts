@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { glob, lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { glob, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 const MAX_OUTPUT = 30_000;
@@ -11,8 +11,10 @@ const BASH_MS = 120_000;
 const cap = (text: string) => (text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n… (cut)` : text);
 
 type Args = Record<string, unknown>;
+// Instructions for a kind of task: a folder with a SKILL.md, at `path`.
+export type Skill = { name: string; description: string; path: string };
 // `root`: the workspace, as its real path.
-export type Context = { root: string; signal: AbortSignal };
+export type Context = { root: string; signal: AbortSignal; skills?: Skill[] };
 export type Result = {
   output: string;
   failed?: boolean;
@@ -62,6 +64,32 @@ async function load(full: string) {
     throw new Error('That file is over 10 MB. Search it with grep, or work on it with a command.');
   }
   return readFile(full, 'utf8');
+}
+
+// The block at the top of a SKILL.md, which names and describes the skill.
+const HEAD = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+
+// The skills in `folder`, where the sandbox links the ones this conversation was given. What each
+// is for is its `description`, which may run over several indented lines: read as `describe` in
+// src/server/skills.ts reads it, which the harness cannot import, as it is copied into the image alone.
+export async function findSkills(folder: string) {
+  const found: Skill[] = [];
+  for (const name of (await readdir(folder).catch(() => [])).sort()) {
+    const path = await realpath(join(folder, name)).catch(() => null);
+    // One that is too large to load is not offered.
+    const said = path && (await load(join(path, 'SKILL.md')).catch(() => null));
+    if (!path || typeof said !== 'string') continue;
+    const [, first = '', rest = ''] =
+      /^description:[ \t]*(.*)((?:\r?\n[ \t]+.*)*)/m.exec(HEAD.exec(said)?.[1] ?? '') ?? [];
+    const lines = [first.replace(/^[>|][+-]?$/, ''), ...rest.split(/\r?\n/)].map((line) => line.trim());
+    const description = lines
+      .filter(Boolean)
+      .join(' ')
+      .replace(/^(["'])(.*)\1$/, '$2')
+      .slice(0, 500);
+    found.push({ name, description, path });
+  }
+  return found;
 }
 
 const string = { type: 'string' };
@@ -215,6 +243,24 @@ export const TOOLS: Record<string, Tool> = {
           done({ output: cap(stdout.trimEnd().replace(/^\.\//gm, '')) || 'No matches.' });
         });
       });
+    },
+  },
+  skill: {
+    description:
+      'Load one of the skills listed in your instructions, before the task it fits. `file` reads another file of that skill, when its instructions name one.',
+    parameters: { type: 'object', properties: { name: string, file: string }, required: ['name'] },
+    kind: 'read',
+    asks: false,
+    title: (args) => `Skill ${String(args.name)}`,
+    async run(args, { skills = [] }) {
+      const name = text(args, 'name');
+      const skill = skills.find((s) => s.name === name);
+      if (!skill) throw new Error(`There is no skill named ${name}.`);
+      const file = optional(args, 'file');
+      if (file) return { output: cap(await load(await locate(skill.path, file))) };
+      const body = (await load(join(skill.path, 'SKILL.md'))).replace(HEAD, '').trim();
+      // Its scripts and other files are named from there. First, so that a long skill keeps it.
+      return { output: cap(`This skill's folder is ${skill.path}.\n\n${body}`) };
     },
   },
   glob: {
