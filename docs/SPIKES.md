@@ -7,7 +7,7 @@ Throwaway checks of the risky parts, run 2026-12-06 on Linux (Docker 29.1.3, 8 C
 | S1 | Claude via ACP in a container | **Pass** | — |
 | S2 | One login shared by many sandboxes | **Fallback** | Copy the login in at start, copy it back when it changes |
 | S3 | Codex approvals in a container | **Fail** | Codex threads run Full access only |
-| S4 | Free models through Codex | Deferred to before PR 12 | — |
+| S4 | Free models in frennn, frencrew's own harness | Not run yet | — |
 | S5 | Memory and cold start | **Pass** | Cap stays 3, memory limit 1 GB |
 | S6 | One `SKILL.md` for both CLIs | **Pass** | — |
 | S7 | Chat ⇄ Terminal handoff | **Pass** | — |
