@@ -166,10 +166,11 @@ function Composer(props: {
 }
 
 // What each CLI is called where the page speaks of it.
-export const WHO = { claude: 'Claude', codex: 'Codex' };
+export const WHO = { claude: 'Claude', codex: 'Codex', frennn: 'frennn' };
 const STATUS = { working: 'Working', needs_you: 'Needs you', done: 'Done', failed: 'Failed' };
 
-// The models to pick from, read from the CLIs that are signed in. `signedOut`: none is.
+// The models to pick from: those of the CLIs that are signed in and of the providers that were
+// added. `signedOut`: there is none.
 export function useThreadOptions() {
   const [options, setOptions] = useState<ThreadOptions | null>(null);
   const [error, setError] = useState('');
@@ -225,7 +226,7 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
   }, [projectId]);
   const empty = branches?.branches.length === 0;
 
-  const { harness, model, effort } = settle(options, picked);
+  const { harness, model, effort, approvals } = settle(options, picked);
   const who = WHO[harness];
 
   const start = async (text: string, attachments: string[]) => {
@@ -235,7 +236,7 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
       harness,
       model,
       effort: effort || null,
-      approvals: picked.approvals,
+      approvals,
       files: picked.files,
       network: picked.network,
       ...(project && { projectId: project.id, branch }),
@@ -471,8 +472,10 @@ export function ThreadPage() {
               )}
             </div>
             {switchError && <span className="shrink-0 text-xs text-destructive">{switchError}</span>}
+            {/* frennn has no terminal UI, so there is nothing to switch to. */}
             <fieldset
               aria-label="View"
+              hidden={thread?.harness === 'frennn'}
               disabled={!thread || switching}
               className="flex shrink-0 rounded-lg border bg-card/60 p-0.5 text-xs"
             >
@@ -627,7 +630,7 @@ export function ThreadPage() {
               {thread && (
                 <AccessPicker
                   value={thread.approvals}
-                  locked={thread.harness === 'codex'}
+                  harness={thread.harness}
                   onChange={(approvals) => api('PATCH', `/api/threads/${threadId}`, { approvals })}
                 />
               )}

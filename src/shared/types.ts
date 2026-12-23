@@ -8,6 +8,8 @@ export type ServerMessage =
   | { type: 'delta'; threadId: string; itemId: string; at: number; text: string };
 
 export type Cli = 'claude' | 'codex';
+// What runs a conversation: one of the two CLIs, or frennn for the models of other providers.
+export type Harness = Cli | 'frennn';
 
 export type SignInStatus = {
   image: 'missing' | 'building' | 'ready' | 'failed';
@@ -19,8 +21,7 @@ export type SignInStatus = {
 export type SignInStart = { url: string; code?: string };
 
 export type Thread = {
-  // Which CLI runs the conversation.
-  harness: Cli;
+  harness: Harness;
   id: string;
   title: string;
   model: string;
@@ -94,11 +95,13 @@ export type RequestAnswer = { optionId?: string; answers?: Record<string, string
 // `efforts`: the reasoning levels a model takes, when its CLI says so per model.
 export type Choice = { value: string; name: string; description?: string; efforts?: string[] };
 
-// The models and reasoning levels a CLI offers. `codex` is there when Codex is signed in.
+// The models and reasoning levels a CLI offers. `codex` is there when Codex is signed in, and
+// `frennn` when a provider was added.
 export type ThreadOptions = {
   models: Choice[];
   efforts: Choice[];
   codex?: { models: Choice[]; efforts: Choice[] };
+  frennn?: { models: Choice[]; efforts: Choice[] };
 };
 
 export type ThreadDetail = { thread: Thread; items: TimelineItem[] };
@@ -163,7 +166,7 @@ export type Automation = {
   message: string;
   projectId: string | null;
   branch: string | null;
-  harness: Cli;
+  harness: Harness;
   model: string;
   effort: string | null;
   approvals: 'auto' | 'full';

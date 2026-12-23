@@ -269,7 +269,8 @@ describe('harness', () => {
     await h.prompt(sessionId, 'Hi');
     expect(h.said()).toBe('Hello.');
     h.updates.length = 0;
-    expect(await h.prompt(sessionId, 'Again')).toEqual({ stopReason: 'end_turn' });
+    // The turn ended, and not well: the server marks the conversation failed.
+    expect(await h.prompt(sessionId, 'Again')).toEqual({ stopReason: 'end_turn', _meta: { failed: true } });
     expect(h.said()).toBe("The provider's request limit is reached (429). Try again later. slow down");
   });
 

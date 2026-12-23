@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createWriteStream, readFileSync } from 'node:fs';
+import { createWriteStream, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough, Readable, Transform, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -9,13 +9,17 @@ import type { Cli } from '../shared/types.ts';
 
 const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
 export const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
-const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh', 'proxy.mjs'];
+// frennn, frencrew's own harness, is copied into the image as it is in the repo.
+const HARNESS_FILES = readdirSync(join(SANDBOX_DIR, 'harness'))
+  .sort()
+  .map((file) => `harness/${file}`);
+const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh', 'proxy.mjs', ...HARNESS_FILES];
 const IMAGE_REPO = 'frencrew-sandbox';
 const THREAD_LABEL = 'frencrew.thread';
 const OFFLINE_LABEL = 'frencrew.offline';
 const PROXY_PORT = 3128;
-// All an offline sandbox can reach: what Claude and Codex need to talk to their models and renew
-// their logins.
+// All an offline sandbox can reach, with the providers frennn was given: what Claude and Codex
+// need to talk to their models and renew their logins.
 const OFFLINE_HOSTS = [
   'api.anthropic.com',
   'mcp-proxy.anthropic.com',
@@ -40,7 +44,12 @@ const LOGIN_FILES = [
 
 export type Sandboxes = ReturnType<typeof createSandboxes>;
 
-export function createSandboxes(prefix: string, docker = new Docker()) {
+// `providerHosts`: the hosts of frennn's providers, which an offline sandbox may reach too.
+export function createSandboxes(
+  prefix: string,
+  docker = new Docker(),
+  providerHosts: () => string[] = () => [],
+) {
   const network = `${prefix}-open`;
   // No route out at all. Offline sandboxes sit here, with the proxy as their only neighbour of use.
   const offline = `${prefix}-offline`;
@@ -187,13 +196,19 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     }
   }
 
-  // The proxy's address on the offline network, if it is running from the current image.
+  const proxyCmd = () => [String(PROXY_PORT), ...new Set([...OFFLINE_HOSTS, ...providerHosts()])];
+
+  // The proxy's address on the offline network, if it is running from the current image and
+  // allows the hosts of today.
+  // simplification: a provider added while an offline turn runs restarts the proxy under it, when
+  // the next offline sandbox starts. Let the proxy read its hosts while it runs if that bites.
   async function proxyAddress() {
     const found = await docker
       .getContainer(proxy)
       .inspect()
       .catch(() => null);
     if (!found?.State.Running || found.Config.Image !== image) return undefined;
+    if (found.Config.Cmd?.join(' ') !== proxyCmd().join(' ')) return undefined;
     return found.NetworkSettings.Networks[offline]?.IPAddress || undefined;
   }
 
@@ -219,7 +234,7 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
       // Labelled like a thread's sandbox so it goes when they do, and never outlives the server.
       Labels: { ...labels, [THREAD_LABEL]: 'true' },
       Entrypoint: ['tini', '--', 'node', '/usr/local/bin/proxy.mjs'],
-      Cmd: [String(PROXY_PORT), ...OFFLINE_HOSTS],
+      Cmd: proxyCmd(),
       HostConfig: { ...LOCKED, NetworkMode: network, Memory: 2 ** 27, PidsLimit: 64 },
     });
     await docker.getNetwork(offline).connect({ Container: proxy });

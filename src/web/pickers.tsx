@@ -11,9 +11,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select.tsx';
-import type { Thread, ThreadOptions } from '../shared/types.ts';
+import type { Harness, Thread, ThreadOptions } from '../shared/types.ts';
 
-// What a conversation starts with, as picked. `model` names its CLI too: `codex:gpt-…` or `claude:…`.
+// What a conversation starts with, as picked. `model` names its harness too: `claude:…`,
+// `codex:gpt-…` or `frennn:provider/model`.
 export type Picked = {
   model: string;
   effort: string;
@@ -31,19 +32,35 @@ export const PICKED: Picked = {
 
 export const ACCESS = { ask: 'Ask first', auto: 'Auto', full: 'Full access' };
 
-// What the picks come to with the models the CLIs offer now. Nothing picked is the first model.
-export function settle(options: ThreadOptions | null, picked: Picked) {
-  const key =
-    picked.model ||
-    (options?.models[0] ? `claude:${options.models[0].value}` : `codex:${options?.codex?.models[0]?.value}`);
-  const harness = options && key.startsWith('codex:') ? 'codex' : 'claude';
-  const cli = harness === 'codex' ? options?.codex : options;
+// What the picks come to with the models offered now. Nothing picked is the first model.
+// `unattended`: an automation's run, where nobody is there to be asked.
+export function settle(options: ThreadOptions | null, picked: Picked, unattended = false) {
+  const first = options?.models[0]
+    ? `claude:${options.models[0].value}`
+    : options?.codex?.models[0]
+      ? `codex:${options.codex.models[0].value}`
+      : `frennn:${options?.frennn?.models[0]?.value}`;
+  const key = picked.model || first;
+  const harness: Harness =
+    (options && (['codex', 'frennn'] as const).find((other) => key.startsWith(`${other}:`))) || 'claude';
+  const cli = harness === 'claude' ? options : options?.[harness];
   const model = key.slice(harness.length + 1);
   // Some models take fewer reasoning levels than their CLI lists.
   const takes = cli?.models.find((m) => m.value === model)?.efforts;
   const efforts = (cli?.efforts ?? []).filter((e) => !takes || takes.includes(e.value));
   const effort = efforts.some((e) => e.value === picked.effort) ? picked.effort : '';
-  return { key, harness, model, efforts, effort } as const;
+  // The access modes this harness has here. One it lacks becomes the nearest it has: Codex cannot
+  // ask inside a sandbox, frennn has no Auto, and an automation has nobody to ask.
+  const modes: Thread['approvals'][] =
+    harness === 'codex' || (harness === 'frennn' && unattended)
+      ? ['full']
+      : harness === 'frennn'
+        ? ['ask', 'full']
+        : unattended
+          ? ['auto', 'full']
+          : ['ask', 'auto', 'full'];
+  const approvals = modes.includes(picked.approvals) ? picked.approvals : (modes[0] ?? 'full');
+  return { key, harness, model, efforts, effort, modes, approvals } as const;
 }
 
 // One of a few choices, all in view.
@@ -90,20 +107,23 @@ export function SettingsPickers(props: {
   onChange: (value: Picked) => void;
 }) {
   const { options, value } = props;
-  const { key, harness, model, efforts, effort } = settle(options, value);
+  const { key, harness, model, efforts, effort, modes, approvals } = settle(options, value, props.unattended);
   const set = (change: Partial<Picked>) => props.onChange({ ...value, ...change });
+  // frennn's models in a group for each provider, so one model at two of them can be told apart.
+  const provided = options.frennn?.models ?? [];
   const groups = [
     ['claude', 'Claude', options.models],
     ['codex', 'Codex (OpenAI)', options.codex?.models ?? []],
+    ...[...new Set(provided.map((m) => m.description))].map(
+      (provider) =>
+        ['frennn', `frennn · ${provider}`, provided.filter((m) => m.description === provider)] as const,
+    ),
   ] as const;
   const listed = groups.some(([cli, , models]) => cli === harness && models.some((m) => m.value === model));
-  // An automation saved before Ask first was ruled out runs with Auto.
-  const approvals = props.unattended && value.approvals === 'ask' ? 'auto' : value.approvals;
-  const access = harness === 'codex' ? 'full' : approvals;
   const level = efforts.find((e) => e.value === effort && e.value !== 'default');
   // What differs from a plain conversation, said on the button.
   const summary = [
-    ACCESS[access],
+    ACCESS[approvals],
     level && `${level.name} reasoning`,
     value.files === 'read_only' && 'Read-only',
     value.network === 'offline' && 'Offline',
@@ -119,7 +139,7 @@ export function SettingsPickers(props: {
           {groups.map(
             ([cli, label, models]) =>
               models.length > 0 && (
-                <SelectGroup key={cli}>
+                <SelectGroup key={label}>
                   <SelectLabel>{label}</SelectLabel>
                   {models.map((m) => (
                     <SelectItem key={m.value} value={`${cli}:${m.value}`} title={m.description}>
@@ -154,53 +174,48 @@ export function SettingsPickers(props: {
             text={
               harness === 'codex'
                 ? 'Codex cannot ask before it acts inside a sandbox, so it always has full access there.'
-                : props.unattended
-                  ? 'Auto: it decides what is risky. Full access: it never stops. Both stay inside the sandbox.'
-                  : 'Ask first: it asks before it changes or runs anything. Auto: it asks only for what it judges risky. Full access: it never asks. All stay inside the sandbox.'
+                : harness === 'frennn'
+                  ? props.unattended
+                    ? 'frennn asks or it does not, and nobody is there to answer a run. So a run has full access, inside the sandbox.'
+                    : 'Ask first: it asks before it changes or runs anything. Full access: it never asks. Both stay inside the sandbox.'
+                  : props.unattended
+                    ? 'Auto: it decides what is risky. Full access: it never stops. Both stay inside the sandbox.'
+                    : 'Ask first: it asks before it changes or runs anything. Auto: it asks only for what it judges risky. Full access: it never asks. All stay inside the sandbox.'
             }
           >
-            {harness === 'codex' ? (
+            {modes.length === 1 ? (
               <div className="text-sm">Full access</div>
             ) : (
               <Choice
                 label="Access"
                 value={approvals}
-                options={
-                  props.unattended
-                    ? ([
-                        ['auto', ACCESS.auto],
-                        ['full', ACCESS.full],
-                      ] as const)
-                    : ([
-                        ['ask', ACCESS.ask],
-                        ['auto', ACCESS.auto],
-                        ['full', ACCESS.full],
-                      ] as const)
-                }
+                options={modes.map((mode) => [mode, ACCESS[mode]] as const)}
                 onChange={(approvals) => set({ approvals })}
               />
             )}
           </Row>
-          <Row title="Reasoning" text="How hard the model thinks before it answers. Higher is slower.">
-            <Select
-              value={effort || 'default'}
-              onValueChange={(next) => set({ effort: next === 'default' ? '' : next })}
-            >
-              <SelectTrigger size="sm" aria-label="Reasoning level" className="cursor-pointer">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {!efforts.some((e) => e.value === 'default') && (
-                  <SelectItem value="default">Default</SelectItem>
-                )}
-                {efforts.map((e) => (
-                  <SelectItem key={e.value} value={e.value}>
-                    {e.value === 'default' ? 'Default' : e.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Row>
+          {efforts.length > 0 && (
+            <Row title="Reasoning" text="How hard the model thinks before it answers. Higher is slower.">
+              <Select
+                value={effort || 'default'}
+                onValueChange={(next) => set({ effort: next === 'default' ? '' : next })}
+              >
+                <SelectTrigger size="sm" aria-label="Reasoning level" className="cursor-pointer">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {!efforts.some((e) => e.value === 'default') && (
+                    <SelectItem value="default">Default</SelectItem>
+                  )}
+                  {efforts.map((e) => (
+                    <SelectItem key={e.value} value={e.value}>
+                      {e.value === 'default' ? 'Default' : e.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Row>
+          )}
           <Row
             title="Files"
             text="Read-only: nothing in the workspace can be changed. Set once, at the start."
@@ -217,7 +232,7 @@ export function SettingsPickers(props: {
           </Row>
           <Row
             title="Network"
-            text="Offline: the sandbox reaches the servers of Claude and Codex and nothing else. Set once, at the start."
+            text="Offline: the sandbox reaches the servers of Claude, Codex and your providers and nothing else. Set once, at the start."
           >
             <Choice
               label="Network"
@@ -235,19 +250,20 @@ export function SettingsPickers(props: {
   );
 }
 
-// The access mode of a running conversation, which can change between messages.
-// `locked`: a Codex conversation, which has full access and nothing else.
+// The access mode of a running conversation, which can change between messages. A Codex
+// conversation has full access and nothing else, and frennn has no Auto.
 export function AccessPicker(props: {
   value: Thread['approvals'];
-  locked?: boolean;
+  harness: Harness;
   onChange: (value: Thread['approvals']) => unknown;
 }) {
   const [error, setError] = useState('');
+  const locked = props.harness === 'codex';
   return (
     <>
       <Select
-        value={props.locked ? 'full' : props.value}
-        disabled={props.locked}
+        value={locked ? 'full' : props.value}
+        disabled={locked}
         onValueChange={async (next) => {
           setError('');
           try {
@@ -262,16 +278,18 @@ export function AccessPicker(props: {
           aria-label="Access"
           className="cursor-pointer"
           title={
-            props.locked
+            locked
               ? 'Codex cannot ask before it acts inside a sandbox, so its conversations always have full access there. Files and Network settings still apply.'
-              : 'Ask first: Claude asks before it changes or runs anything. Auto: Claude asks only for what it judges risky. Full access: it never asks. All three stay inside the sandbox.'
+              : props.harness === 'frennn'
+                ? 'Ask first: frennn asks before it changes or runs anything. Full access: it never asks. Both stay inside the sandbox.'
+                : 'Ask first: Claude asks before it changes or runs anything. Auto: Claude asks only for what it judges risky. Full access: it never asks. All three stay inside the sandbox.'
           }
         >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="ask">{ACCESS.ask}</SelectItem>
-          <SelectItem value="auto">{ACCESS.auto}</SelectItem>
+          {props.harness !== 'frennn' && <SelectItem value="auto">{ACCESS.auto}</SelectItem>}
           <SelectItem value="full">{ACCESS.full}</SelectItem>
         </SelectContent>
       </Select>

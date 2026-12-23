@@ -89,7 +89,8 @@ async function run(call: ToolCall, turn: Turn): Promise<Result> {
 }
 
 // One turn: the model answers, its tool calls run, and it answers again, until it has no more calls.
-export async function runTurn(turn: Turn): Promise<StopReason> {
+// `failed`: the provider refused or could not be reached, which the conversation was told.
+export async function runTurn(turn: Turn): Promise<StopReason | 'failed'> {
   const { signal } = turn;
   const say = (text: string) =>
     turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
@@ -111,7 +112,7 @@ export async function runTurn(turn: Turn): Promise<StopReason> {
           ? error.message
           : `The provider could not be reached${typeof code === 'string' ? ` (${code})` : ''}.`,
       );
-      return 'end_turn';
+      return 'failed';
     }
     const calls = answer.toolCalls;
     turn.save({ role: 'assistant', content: answer.content, ...(calls.length && { tool_calls: calls }) });

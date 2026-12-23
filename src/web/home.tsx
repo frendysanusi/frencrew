@@ -1,8 +1,8 @@
 import { Link } from '@tanstack/react-router';
 import { ArrowRight, Check } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { Thread } from '../shared/types.ts';
-import { useStore } from './client.ts';
+import type { Provider, Thread } from '../shared/types.ts';
+import { api, useStore } from './client.ts';
 import { ago, BrandMark, listed } from './sidebar.tsx';
 import { useSignInStatus } from './signin.tsx';
 import { NewThread, threadLink } from './thread.tsx';
@@ -29,10 +29,17 @@ export function HomePage() {
   const others = listed(threads).filter((t) => t.status !== 'needs_you');
   const recent = all ? others : others.slice(0, 4);
   const where = (thread: Thread) => projects.find((p) => p.id === thread.projectId)?.name ?? 'Assistant';
-  const signedIn = !!status && (status.claude || status.codex);
+  const [provided, setProvided] = useState(false);
+  useEffect(() => {
+    api<Provider[]>('GET', '/api/providers').then(
+      (found) => setProvided(found.some((p) => p.hasKey)),
+      () => {},
+    );
+  }, []);
+  const signedIn = provided || (!!status && (status.claude || status.codex));
   // Shown until the first conversation exists.
   const steps = [
-    { done: signedIn, text: 'Sign in to Claude or Codex', to: '/settings' },
+    { done: signedIn, text: 'Sign in to Claude or Codex, or add a provider', to: '/settings' },
     {
       done: projects.length > 0,
       text: 'Add a git repo as a project, if you want it to code',

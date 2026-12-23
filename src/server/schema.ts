@@ -20,7 +20,7 @@ export const automations = sqliteTable('automations', {
   projectId: text('project_id').references(() => projects.id),
   model: text('model').notNull(),
   // What each run's thread starts with. An automation never asks first: nobody is there to answer.
-  harness: text('harness', { enum: ['claude', 'codex'] })
+  harness: text('harness', { enum: ['claude', 'codex', 'frennn'] })
     .notNull()
     .default('claude'),
   effort: text('effort'),
@@ -69,7 +69,7 @@ export const threads = sqliteTable('threads', {
   model: text('model').notNull(),
   // Reasoning level, as the CLI names it. Null means the CLI's default.
   effort: text('effort'),
-  harness: text('harness', { enum: ['claude', 'codex'] }).notNull(),
+  harness: text('harness', { enum: ['claude', 'codex', 'frennn'] }).notNull(),
   status: text('status', { enum: ['working', 'needs_you', 'done', 'failed'] })
     .notNull()
     .default('done'),

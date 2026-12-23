@@ -181,6 +181,24 @@ describe('automations', () => {
       days: [5, 1, 1],
     });
     expect(codex.body).toMatchObject({ harness: 'codex', approvals: 'full', days: [1, 5], enabled: true });
+    // A model of another provider runs through frennn, which nobody is there to answer.
+    const frennn = await t.call('POST', '', {
+      ...DAILY,
+      harness: 'frennn',
+      model: 'openrouter/meta-llama/llama-3.3-70b-instruct:free',
+      effort: 'high',
+      approvals: 'auto',
+    });
+    expect([frennn.status, frennn.body]).toMatchObject([
+      201,
+      { harness: 'frennn', approvals: 'full', effort: null },
+    ]);
+    expect(await refused({ harness: 'frennn', model: 'llama' })).toBe(400);
+    // frennn loads no skills, so its run is told what the report skill asks for.
+    await t.call('POST', `/${frennn.body.id}/run`);
+    expect(t.started.at(-1)?.text).toContain('`REPORT: nothing` only when');
+    expect(t.started.at(-1)?.text).not.toContain('description:');
+    expect(await refused({ harness: 'other' })).toBe(400);
     const edited = await t.call('PATCH', `/${codex.body.id}`, { time: '18:30' });
     expect(edited.body).toMatchObject({ name: 'Morning check', time: '18:30', days: [1, 5] });
     expect((await t.call('PATCH', '/nope', { time: '18:30' })).status).toBe(404);

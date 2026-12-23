@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { Hono } from 'hono';
 import type { Automation, Automations as Listed } from '../shared/types.ts';
+import { PICKED } from './providers.ts';
+import { SKILLS_DIR } from './sandbox.ts';
 import * as schema from './schema.ts';
 import { ThreadError, type Threads, VALUE } from './threads.ts';
 
@@ -11,6 +15,10 @@ const { automations, automationRuns, projects } = schema;
 export const MAX_RUNS = 20;
 // Added to a run's message, so that it ends by saying whether it found something.
 export const REPORT = 'When you are done, finish with the report skill.';
+// simplification: frennn loads no skills, so its runs are sent what the report skill says. Drop
+// this when frennn reads skills itself.
+const reportSkill = () =>
+  `\n\n${readFileSync(join(SKILLS_DIR, 'report', 'SKILL.md'), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '')}`;
 const MAX_MESSAGE = 100_000;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const CAPPED = `All ${MAX_RUNS} automation runs for today are used.`;
@@ -69,15 +77,18 @@ export function createAutomations({ db, threads, now = () => new Date(), tickMs 
     }
     const harness = given('harness') ?? base?.harness ?? 'claude';
     const model = given('model');
-    if ((harness !== 'claude' && harness !== 'codex') || typeof model !== 'string' || !VALUE.test(model)) {
+    const known = harness === 'claude' || harness === 'codex' || harness === 'frennn';
+    // Whether a provider still has a frennn model is checked when a run starts.
+    if (!known || typeof model !== 'string' || !(harness === 'frennn' ? PICKED : VALUE).test(model)) {
       throw new AutomationError(400, 'Pick a model.');
     }
-    const effort = given('effort') || null;
+    const effort = (harness !== 'frennn' && given('effort')) || null;
     if (effort !== null && (typeof effort !== 'string' || !VALUE.test(effort))) {
       throw new AutomationError(400, 'Pick a reasoning level.');
     }
-    // Codex cannot ask before it acts in a sandbox, so it has full access there.
-    const approvals = harness === 'codex' ? 'full' : (given('approvals') ?? base?.approvals ?? 'auto');
+    // Codex cannot ask before it acts in a sandbox, and frennn only asks or does not. With nobody
+    // there to answer, both have full access.
+    const approvals = harness !== 'claude' ? 'full' : (given('approvals') ?? base?.approvals ?? 'auto');
     if (approvals !== 'auto' && approvals !== 'full') {
       throw new AutomationError(400, 'Pick Auto or Full access. Nobody is there to answer Ask first.');
     }
@@ -186,7 +197,7 @@ export function createAutomations({ db, threads, now = () => new Date(), tickMs 
       db.update(automationRuns).set(values).where(eq(automationRuns.id, id)).returning().get();
     try {
       const thread = await threads.create({
-        text: `${row.message}\n\n${REPORT}`,
+        text: `${row.message}\n\n${REPORT}${row.harness === 'frennn' ? reportSkill() : ''}`,
         title: row.name,
         automationId: row.id,
         harness: row.harness,

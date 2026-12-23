@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router';
 import { Check, ExternalLink, LoaderCircle } from 'lucide-react';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { buttonVariants } from '@/components/ui/button.tsx';
@@ -231,7 +232,7 @@ export function SignInDialog({ cli, onClose }: { cli: Cli; onClose: () => void }
   );
 }
 
-// Shown where a model is needed and no CLI is signed in. `onClose`: a sign-in was closed, finished or not.
+// Shown where a model is needed and there is none: no CLI is signed in and no provider added. `onClose`: a sign-in was closed, finished or not.
 export function SignInCard({ onClose }: { onClose: () => void }) {
   const [cli, setCli] = useState<Cli | null>(null);
   return (
@@ -249,6 +250,13 @@ export function SignInCard({ onClose }: { onClose: () => void }) {
           Sign in to Codex
         </button>
       </div>
+      <p className="mt-3 text-sm text-muted-foreground">
+        Or{' '}
+        <Link to="/settings" className="text-primary underline-offset-4 hover:underline">
+          add a provider in Settings
+        </Link>{' '}
+        to use other models with your own key.
+      </p>
       {cli && (
         <SignInDialog
           cli={cli}

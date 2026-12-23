@@ -13,7 +13,7 @@ import type { Config } from './config.ts';
 import { openDb } from './db.ts';
 import { createProjects, type Projects, projectRoutes } from './projects.ts';
 import { createProviders, type Providers, providerRoutes } from './providers.ts';
-import { createSandboxes, SKILLS_DIR } from './sandbox.ts';
+import { createSandboxes, type Sandboxes, SKILLS_DIR } from './sandbox.ts';
 import { createSignIn, type SignIn, signInRoutes } from './signin.ts';
 import { createSkills, type Skills, skillRoutes } from './skills.ts';
 import { createThreads, type Threads, threadRoutes } from './threads.ts';
@@ -49,8 +49,10 @@ export function createApp(
   return app;
 }
 
-export async function startServer(config: Config, sandboxes = createSandboxes(config.prefix)) {
+export async function startServer(config: Config, given?: Sandboxes) {
   const home = ensureHome(config.home);
+  const providers = createProviders(home);
+  const sandboxes = given ?? createSandboxes(config.prefix, undefined, providers.hosts);
   const token = loadToken(home);
   const { db, sqlite } = openDb(home);
   const signIn = createSignIn(sandboxes, config.prefix, () => threads.loginChanged());
@@ -62,6 +64,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
     db,
     projects,
     skills: skills.mounts,
+    providers,
     uploads: join(home, 'uploads'),
     sb: sandboxes,
     prefix: config.prefix,
@@ -80,7 +83,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
   const automations = createAutomations({ db, threads });
   automations.start();
   const web = existsSync(WEB_DIR) ? WEB_DIR : null;
-  const app = createApp(token, web, signIn, threads, projects, skills, automations, createProviders(home));
+  const app = createApp(token, web, signIn, threads, projects, skills, automations, providers);
 
   const server = await new Promise<Server>((resolve) => {
     const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>

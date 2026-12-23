@@ -208,7 +208,7 @@ export function serve(
       const running = new AbortController();
       session.running = running;
       try {
-        const stopReason = await runTurn({
+        const ended = await runTurn({
           ...asking,
           provider,
           model: session.model.slice(at + 1),
@@ -219,7 +219,10 @@ export function serve(
           update: (update) => send({ method: 'session/update', params: { sessionId: session.id, update } }),
           permit: (call) => permit(session, running.signal, call),
         });
-        return { stopReason };
+        // ACP has no stop reason for a turn its provider failed, so that is said beside one.
+        return ended === 'failed'
+          ? { stopReason: 'end_turn', _meta: { failed: true } }
+          : { stopReason: ended };
       } finally {
         delete session.running;
       }

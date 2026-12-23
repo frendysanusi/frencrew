@@ -147,6 +147,8 @@ function fakeSandboxes(
   const containers = new Set<string>();
   const volumes = new Set<string>();
   const calls: { method: string; params: Record<string, unknown> }[] = [];
+  // The command each agent was started with.
+  const spawned: string[][] = [];
   const replies: unknown[] = [];
   const log: string[] = [];
   // Whose login each home was given, as `home cli`.
@@ -278,6 +280,7 @@ function fakeSandboxes(
       containers.clear();
     },
     spawn: async (name: string, cmd: string[]) => {
+      spawned.push(cmd);
       const codex = cmd[0] === 'codex-acp';
       const stdin = new PassThrough();
       const output = new PassThrough();
@@ -332,6 +335,11 @@ function fakeSandboxes(
           asking = false;
           return say({ method: '$/cancel_request', params: { requestId: 0 } });
         }
+        // frennn's way of saying its provider refused, after it said so in the conversation.
+        if (text.includes('REFUSED')) {
+          await delay(20);
+          return say({ id, result: { stopReason: 'end_turn', _meta: { failed: true } } });
+        }
         if (JSON.stringify(params.prompt).includes('HANG')) {
           hanging = id;
           if (JSON.stringify(params.prompt).includes('TOOL')) {
@@ -354,6 +362,7 @@ function fakeSandboxes(
     containers,
     volumes,
     calls,
+    spawned,
     replies,
     log,
     logins,
@@ -371,6 +380,8 @@ function setup(
   signedIn = true,
   times: { idleMs?: number; stopMs?: number; uploadMs?: number } = {},
   codex = false,
+  // What frennn is given. `offered.version` and `offered.models` can be changed by a test.
+  offered?: { version: number; models: string[] },
 ) {
   const sent: ServerMessage[] = [];
   const brought: object[] = [];
@@ -383,6 +394,14 @@ function setup(
     broadcast: (message) => sent.push(structuredClone(message)),
     claudeSignedIn: async () => signedIn,
     codexSignedIn: async () => codex,
+    providers: offered && {
+      version: () => offered.version,
+      models: () => offered.models.map((value) => ({ value, name: value, description: 'OpenRouter' })),
+      forAgent: () => ({
+        openrouter: { options: { baseURL: 'https://provider.test/v1', apiKey: 'sk-test' }, models: {} },
+        groq: { options: { baseURL: 'https://other.test/v1', apiKey: 'sk-other' }, models: {} },
+      }),
+    },
     skills: (projectId) => [{ name: projectId ? 'company' : 'personal', path: `/skills/${projectId}` }],
     // One repo with one branch, `main`.
     projects: {
@@ -1650,6 +1669,110 @@ describe('threads API', () => {
     expect([left.models, left.codex.models.length]).toEqual([[], 2]);
     const none = setup(fakeSandboxes({ noModels: 'claude-agent-acp' }));
     expect((await none.call('GET', '/options')).status).toBe(500);
+  });
+
+  it('runs a model of another provider through frennn, which is given the providers and no login', async () => {
+    const LLAMA = 'openrouter/meta/llama:free';
+    const t = setup(fakeSandboxes(), undefined, false, {}, false, { version: 1, models: [LLAMA] });
+    // A provider is enough to start: nothing is signed in here.
+    expect(await (await t.call('GET', '/options')).json()).toEqual({
+      models: [],
+      efforts: [],
+      frennn: { models: [{ value: LLAMA, name: LLAMA, description: 'OpenRouter' }], efforts: [] },
+    });
+    const start = (change: object = {}) =>
+      t.call('POST', '', { text: 'Write hi', harness: 'frennn', model: LLAMA, approvals: 'full', ...change });
+    const { id } = (await (await start({ effort: 'high' })).json()) as { id: string };
+    const { thread } = await t.settled(id);
+    expect(thread).toMatchObject({ harness: 'frennn', effort: null, approvals: 'full', status: 'done' });
+    expect(t.spawned).toEqual([['env', 'NODE_USE_ENV_PROXY=1', 'node', '/opt/frennn/main.ts']]);
+    const sent = (method: string) => t.calls.filter((c) => c.method === method).map((c) => c.params);
+    // Only the provider of its model, so the key of another never enters this sandbox.
+    expect(sent('initialize')[0]?._meta).toEqual({
+      provider: {
+        openrouter: { options: { baseURL: 'https://provider.test/v1', apiKey: 'sk-test' }, models: {} },
+      },
+    });
+    expect(sent('session/set_config_option').map((p) => [p.configId, p.value])).toEqual([['model', LLAMA]]);
+    expect([...t.logins, ...t.log.filter((l) => l.startsWith('sync'))]).toEqual([]);
+
+    // It asks or it does not, and has no terminal UI.
+    expect((await start({ approvals: 'auto' })).status).toBe(400);
+    expect((await start({ model: 'openrouter/unknown' })).status).toBe(400);
+    const auto = await t.call('PATCH', `/${id}`, { approvals: 'auto' });
+    expect([auto.status, await auto.json()]).toEqual([
+      409,
+      { error: 'frennn conversations run with Ask first or Full access.' },
+    ]);
+    expect((await t.call('PATCH', `/${id}`, { approvals: 'ask' })).status).toBe(200);
+    const terminal = await t.call('POST', `/${id}/terminal`, { cols: 100, rows: 30 });
+    expect([terminal.status, await terminal.json()]).toEqual([409, { error: 'frennn has no terminal.' }]);
+    await t.call('POST', `/${id}/messages`, { text: 'ASK please' });
+    expect((await t.card(id)).title).toBe('touch /workspace/c.txt');
+
+    // The keys go to frennn and to no other agent.
+    const claude = setup(fakeSandboxes(), undefined, true, {}, false, { version: 1, models: [LLAMA] });
+    await claude.settled((await claude.create()).id);
+    expect(claude.calls.find((c) => c.method === 'initialize')?.params).not.toHaveProperty('_meta');
+    expect(JSON.stringify(claude.calls)).not.toContain('sk-test');
+
+    const none = setup(fakeSandboxes(), undefined, false, {}, false, { version: 1, models: [] });
+    const refused = await none.call('POST', '', { text: 'hi', harness: 'frennn', model: LLAMA });
+    expect([refused.status, await refused.json()]).toEqual([
+      409,
+      { error: 'Add a provider in Settings first.' },
+    ]);
+    expect((await none.call('GET', '/options')).status).toBe(409);
+  });
+
+  it('marks a turn failed when frennn says its provider refused, and drops what was queued', async () => {
+    const LLAMA = 'openrouter/meta/llama:free';
+    const t = setup(fakeSandboxes(), undefined, false, {}, false, { version: 1, models: [LLAMA] });
+    const res = await t.call('POST', '', {
+      text: 'REFUSED',
+      harness: 'frennn',
+      model: LLAMA,
+      approvals: 'full',
+    });
+    const { id } = (await res.json()) as { id: string };
+    await t.call('POST', `/${id}/messages`, { text: 'and then this' });
+    const { thread, items } = await t.settled(id);
+    expect(thread.status).toBe('failed');
+    // What frennn said is the explanation: no notice is added to it.
+    expect(items.filter((i) => i.kind === 'notice')).toEqual([]);
+    expect(await t.users(id)).toEqual(['REFUSED', 'and then this (dropped)']);
+  });
+
+  it('starts frennn again when a provider changed, and says so when its model is gone', async () => {
+    const LLAMA = 'openrouter/meta/llama:free';
+    const offered = { version: 1, models: [LLAMA] };
+    const t = setup(fakeSandboxes(), undefined, false, {}, false, offered);
+    const res = await t.call('POST', '', { text: 'hi', harness: 'frennn', model: LLAMA, approvals: 'full' });
+    const { id } = (await res.json()) as { id: string };
+    await t.settled(id);
+    const count = (method: string) => t.calls.filter((c) => c.method === method).length;
+    const say = async (text: string) => {
+      await t.call('POST', `/${id}/messages`, { text });
+      return t.settled(id);
+    };
+    await say('again');
+    expect([count('initialize'), count('session/resume')]).toEqual([1, 0]);
+
+    // The key was corrected in Settings: the running frennn still holds the old one.
+    offered.version++;
+    await say('with the new key');
+    expect([count('initialize'), count('session/resume')]).toEqual([2, 1]);
+
+    offered.version++;
+    offered.models = [];
+    const { thread, items } = await say('once more');
+    expect(thread.status).toBe('failed');
+    expect(items.at(-1)).toMatchObject({
+      kind: 'notice',
+      text: `${LLAMA} is no longer set up in Settings.`,
+      error: true,
+    });
+    expect([...t.containers]).toEqual([]);
   });
 
   it('refuses bad input, unknown threads and a signed-out Claude', async () => {
