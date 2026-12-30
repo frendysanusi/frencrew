@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createWriteStream, readFileSync } from 'node:fs';
+import { createWriteStream, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough, Readable, Transform, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import Docker from 'dockerode';
-import type { Cli } from '../shared/types.ts';
+import type { Cli, Versions } from '../shared/types.ts';
 
 const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
 export const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
@@ -38,20 +38,71 @@ const LOGIN_FILES = [
   { cli: 'codex', file: '.codex/auth.json', back: true },
 ];
 
+const VERSION = /^\d+\.\d+\.\d+$/;
+const PARTS = ['CLAUDE_CODE', 'CLAUDE_ACP', 'CODEX', 'CODEX_ACP'] as const;
+
+// Versions as given, if each is a plain version number: they end up in a command of the image's build.
+export function readVersions(given: unknown): Versions | null {
+  const found = (given ?? {}) as Record<string, unknown>;
+  const all = PARTS.every((part) => typeof found[part] === 'string' && VERSION.test(found[part]));
+  return all ? (Object.fromEntries(PARTS.map((part) => [part, found[part]])) as Versions) : null;
+}
+
 export type Sandboxes = ReturnType<typeof createSandboxes>;
 
-export function createSandboxes(prefix: string, docker = new Docker()) {
+// `versionsFile`: where the versions the user chose over the tested ones are kept, if anywhere.
+export function createSandboxes(prefix: string, docker = new Docker(), versionsFile?: string) {
   const network = `${prefix}-open`;
   // No route out at all. Offline sandboxes sit here, with the proxy as their only neighbour of use.
   const offline = `${prefix}-offline`;
   const proxy = `${prefix}-proxy`;
   const loginVolume = `${prefix}-login`;
   const labels = { 'frencrew.prefix': prefix };
-  const hash = createHash('sha256');
-  for (const file of IMAGE_FILES) hash.update(readFileSync(join(SANDBOX_DIR, file)));
-  const image = `${IMAGE_REPO}:${hash.digest('hex').slice(0, 12)}`;
+  const dockerfile = readFileSync(join(SANDBOX_DIR, 'Dockerfile'), 'utf8');
+  const tested = readVersions(
+    Object.fromEntries(
+      [...dockerfile.matchAll(/^ARG (\w+)=(\S+)$/gm)].map(([, name, value]) => [name, value]),
+    ),
+  );
+  if (!tested) throw new Error('the Dockerfile does not name the versions to install');
+  // An image is named by what it is built from, so another choice of versions is another image.
+  const tagOf = (chosen: Versions) => {
+    const hash = createHash('sha256');
+    for (const file of IMAGE_FILES) hash.update(readFileSync(join(SANDBOX_DIR, file)));
+    if (JSON.stringify(chosen) !== JSON.stringify(tested)) hash.update(JSON.stringify(chosen));
+    return `${IMAGE_REPO}:${hash.digest('hex').slice(0, 12)}`;
+  };
+  const saved = () => {
+    try {
+      return versionsFile ? readVersions(JSON.parse(readFileSync(versionsFile, 'utf8'))) : null;
+    } catch {
+      return null;
+    }
+  };
+  let installed = saved() ?? tested;
+  let image = tagOf(installed);
   let building: Promise<string> | undefined;
   let imageState: 'missing' | 'building' | 'ready' | 'failed' = 'missing';
+
+  // Builds the image with other versions and uses it from then on: for new sandboxes, as the ones
+  // that run keep theirs. If it does not build, the image there was stays in use.
+  async function setVersions(chosen: Versions) {
+    const before = { installed, image };
+    installed = chosen;
+    image = tagOf(chosen);
+    building = undefined;
+    try {
+      await ensureImage();
+    } catch (error) {
+      ({ installed, image } = before);
+      building = undefined;
+      await ensureImage().catch(() => {});
+      throw error;
+    }
+    if (!versionsFile) return;
+    if (JSON.stringify(chosen) === JSON.stringify(tested)) rmSync(versionsFile, { force: true });
+    else writeFileSync(versionsFile, JSON.stringify(chosen), { mode: 0o600 });
+  }
 
   function ensureImage(): Promise<string> {
     if (!building) {
@@ -74,7 +125,10 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
   async function buildImage() {
     const existing = await docker.listImages({ filters: { reference: [IMAGE_REPO] } });
     if (existing.some((i) => i.RepoTags?.includes(image))) return image;
-    const stream = await docker.buildImage({ context: SANDBOX_DIR, src: IMAGE_FILES }, { t: image });
+    const stream = await docker.buildImage(
+      { context: SANDBOX_DIR, src: IMAGE_FILES },
+      { t: image, buildargs: installed },
+    );
     await new Promise<void>((resolve, reject) =>
       docker.modem.followProgress(stream, (error: Error | null, output: { error?: string }[]) => {
         const failed = error?.message ?? output.find((o) => o.error)?.error;
@@ -683,7 +737,11 @@ done`;
   }
 
   return {
-    image,
+    get image() {
+      return image;
+    },
+    versions: () => ({ installed, tested }),
+    setVersions,
     network,
     offline,
     loginVolume,
