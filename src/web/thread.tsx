@@ -1,11 +1,13 @@
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router';
 import {
   ArrowUp,
   CircleAlert,
   FileDiff,
+  FolderGit2,
   GitBranch,
   LoaderCircle,
   Paperclip,
+  Plus,
   Square,
   SquareTerminal,
   Trash2,
@@ -200,10 +202,36 @@ export const threadLink = (thread: Pick<Thread, 'id' | 'projectId'>) =>
       } as const)
     : ({ to: '/assistant/$threadId', params: { threadId: thread.id } } as const);
 
+// Where "New conversation" leads from the page at `pathname`: inside a project, to another
+// conversation in that project.
+export function newThreadLink(pathname: string, projects: Project[]) {
+  const id = /^\/projects\/([^/]+)/.exec(pathname)?.[1];
+  const project = projects.find((p) => p.id === id);
+  return project
+    ? ({
+        to: '/projects/$projectId',
+        params: { projectId: project.id },
+        title: `New conversation in ${project.name}`,
+      } as const)
+    : ({ to: '/', title: 'New conversation' } as const);
+}
+
+export function useNewThreadLink() {
+  const { pathname } = useLocation();
+  return newThreadLink(
+    pathname,
+    useStore((s) => s.projects),
+  );
+}
+
 // The form that starts a conversation: in the Assistant, or on a branch of a project.
-// `home`: on the start page, which has a heading of its own around it.
-export function NewThread({ project, home }: { project?: Project; home?: boolean }) {
+// `home`: on the start page, which has a heading of its own around it, and where the project is picked.
+export function NewThread(props: { project?: Project; home?: boolean; children?: ReactNode }) {
+  const { home } = props;
   const navigate = useNavigate();
+  const projects = useStore((s) => s.projects);
+  const [chosen, setChosen] = useState('');
+  const project = props.project ?? projects.find((p) => p.id === chosen);
   const [branches, setBranches] = useState<Branches | null>(null);
   const [branch, setBranch] = useState('');
   const { options, error, signedOut, reload: loadOptions } = useThreadOptions();
@@ -214,14 +242,23 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
   // Keyed by the id: the project object is replaced whenever the list is read again.
   const projectId = project?.id;
   useEffect(() => {
+    setBranches(null);
+    setBranch('');
+    setBranchError('');
     if (!projectId) return;
+    // An answer for a project that is no longer the one picked is dropped.
+    let current = true;
     api<Branches>('GET', `/api/projects/${projectId}/branches`).then(
       (found) => {
+        if (!current) return;
         setBranches(found);
         setBranch(found.current ?? found.branches[0] ?? '');
       },
-      (e: Error) => setBranchError(e.message),
+      (e: Error) => current && setBranchError(e.message),
     );
+    return () => {
+      current = false;
+    };
   }, [projectId]);
   const empty = branches?.branches.length === 0;
 
@@ -248,7 +285,7 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
       className={
         home
           ? 'flex flex-col gap-4'
-          : 'mx-auto flex h-full max-w-3xl flex-col justify-center gap-4 p-8 max-sm:p-4'
+          : 'mx-auto flex min-h-full max-w-3xl flex-col justify-center gap-4 p-8 max-sm:p-4'
       }
     >
       {!home && <h1 className="text-lg font-semibold">{project ? project.name : 'New conversation'}</h1>}
@@ -291,6 +328,30 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
       >
         {options ? (
           <>
+            {home && projects.length > 0 && (
+              <Select
+                value={chosen || 'none'}
+                onValueChange={(next) => setChosen(next === 'none' ? '' : next)}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label="Project"
+                  title="The project this conversation works in. Without one it starts with an empty workspace."
+                  className="max-w-48 cursor-pointer"
+                >
+                  <FolderGit2 aria-hidden />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No project</SelectItem>
+                  {projects.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
             {project && branches && !empty && (
               <Select value={branch} onValueChange={setBranch}>
                 <SelectTrigger
@@ -340,6 +401,7 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
           )}
         </p>
       )}
+      {props.children}
     </div>
   );
 }
@@ -517,6 +579,17 @@ export function ThreadPage() {
                 <FileDiff size={12} aria-hidden />
                 Diff
               </button>
+            )}
+            {project && (
+              <Link
+                to="/projects/$projectId"
+                params={{ projectId: project.id }}
+                title={`New conversation in ${project.name}`}
+                aria-label={`New conversation in ${project.name}`}
+                className="shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <Plus size={16} />
+              </Link>
             )}
             <button
               type="button"
