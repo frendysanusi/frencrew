@@ -156,7 +156,8 @@ export type SkillFolder = {
   error?: string;
 };
 
-export type Project = { id: string; name: string; path: string };
+// `remote`: the repo it was cloned from, when it is not a folder of this computer.
+export type Project = { id: string; name: string; path: string; remote?: string };
 
 // A message sent on its own, on `days` (0 = Sunday) at `time` ("HH:MM", this computer's clock).
 // Each run is a new thread with these settings. `lastRun`: its thread, or why none was started.

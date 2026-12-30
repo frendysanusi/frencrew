@@ -1,5 +1,5 @@
 import { Link, useParams } from '@tanstack/react-router';
-import { FolderGit2, Trash2 } from 'lucide-react';
+import { FolderGit2, LoaderCircle, Trash2 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
@@ -14,6 +14,8 @@ export function ProjectsPage() {
   const threads = useStore((s) => s.threads);
   const loadProjects = useStore((s) => s.loadProjects);
   const [path, setPath] = useState('');
+  const [repo, setRepo] = useState('');
+  const [cloning, setCloning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -36,12 +38,21 @@ export function ProjectsPage() {
     });
   };
 
+  const clone = (event: FormEvent) => {
+    event.preventDefault();
+    setCloning(true);
+    void run(async () => {
+      await api('POST', '/api/projects', { repo: repo.trim() });
+      setRepo('');
+    }).finally(() => setCloning(false));
+  };
+
   return (
     <div className="mx-auto max-w-2xl p-8 max-sm:p-4">
       <h1 className="mb-1 text-2xl font-semibold tracking-tight">Projects</h1>
       <p className="mb-4 text-sm text-muted-foreground">
-        A git repo on this computer, or a folder that holds several. Work happens on a copy, and your folder
-        is never changed.
+        A git repo on this computer, a folder that holds several, or a repo on GitHub. Work happens on a copy,
+        and your folder is never changed.
       </p>
       <form onSubmit={add} className="mb-2 flex gap-2">
         <input
@@ -55,6 +66,23 @@ export function ProjectsPage() {
           Add project
         </button>
       </form>
+      <form onSubmit={clone} className="mb-2 flex gap-2">
+        <input
+          aria-label="GitHub repo"
+          placeholder="owner/repo, or a git address"
+          spellCheck={false}
+          className="min-w-0 flex-1 rounded-lg border border-input bg-card/80 px-3 py-2 font-mono text-sm"
+          value={repo}
+          onChange={(e) => setRepo(e.target.value)}
+        />
+        <button type="submit" disabled={busy || !repo.trim()} className={`${primary} gap-1.5`}>
+          {cloning && <LoaderCircle size={14} className="animate-spin" aria-hidden />}
+          {cloning ? 'Cloning…' : 'Add from GitHub'}
+        </button>
+      </form>
+      <p className="mb-2 text-xs text-muted-foreground">
+        A GitHub repo is cloned with git's own sign-in on this computer. Your login never enters a sandbox.
+      </p>
       {error && <p className="mb-2 text-sm text-destructive">{error}</p>}
       {projects.length === 0 ? (
         <Empty
@@ -74,7 +102,9 @@ export function ProjectsPage() {
                   className="min-w-0 flex-1 hover:underline"
                 >
                   <div className="truncate text-sm font-medium">{project.name}</div>
-                  <div className="truncate font-mono text-xs text-muted-foreground">{project.path}</div>
+                  <div className="truncate font-mono text-xs text-muted-foreground">
+                    {project.remote ?? project.path}
+                  </div>
                 </Link>
                 <span className="shrink-0 text-xs text-muted-foreground">
                   {count === 1 ? '1 conversation' : `${count} conversations`}
@@ -85,7 +115,9 @@ export function ProjectsPage() {
                   onClick={async () => {
                     const sure = await confirmAction({
                       title: `Remove ${project.name}?`,
-                      text: 'It is removed from frencrew. The folder stays as it is.',
+                      text: project.remote
+                        ? "It is removed from frencrew, with frencrew's copy of it. The repo itself stays as it is."
+                        : 'It is removed from frencrew. The folder stays as it is.',
                       action: 'Remove',
                       destructive: true,
                     });

@@ -306,8 +306,9 @@ export function NewThread(props: { project?: Project; home?: boolean; children?:
           {one || !repos
             ? `${who} works on a copy of the branch you pick, at its last commit.`
             : `${who} works on a copy of the ${cloned.length} git repos in this folder, each at the last commit of its branch. Files outside a repo are not copied.`}{' '}
-          Files you have not committed are not copied. Commits you make later reach the copy with your next
-          message.
+          {project.remote
+            ? 'New commits on the remote reach the copy with your next message.'
+            : 'Files you have not committed are not copied. Commits you make later reach the copy with your next message.'}
         </p>
       )}
       {branchError && <p className="text-sm text-destructive">{branchError}</p>}
@@ -793,6 +794,7 @@ export function ThreadPage() {
           threadId={threadId}
           title={thread.title}
           who={who}
+          remote={!!project?.remote}
           working={working}
           terminal={!!thread.terminal}
           onClose={() => setChanges(false)}
