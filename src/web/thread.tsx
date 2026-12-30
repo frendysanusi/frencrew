@@ -29,7 +29,7 @@ import type { Branches, Cli, Project, Thread, ThreadOptions } from '../shared/ty
 import { ApiError, api, upload, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { DiffPanel } from './diff.tsx';
-import { ACCESS, AccessPicker, PICKED, SettingsPickers, settle } from './pickers.tsx';
+import { ACCESS, AccessPicker, ModelPicker, PICKED, SettingsPickers, settle } from './pickers.tsx';
 import { SIGN_IN, SignInCard, SignInDialog } from './signin.tsx';
 import { Item, queued, Timeline } from './timeline.tsx';
 
@@ -352,6 +352,7 @@ export function ThreadPage() {
   const items = useStore((s) => s.timelines[threadId]);
   const loadError = useStore((s) => s.loadError);
   const loadThread = useStore((s) => s.loadThread);
+  const { options } = useThreadOptions();
   const scroller = useRef<HTMLDivElement>(null);
   // Follows the answer as it grows, unless the reader has scrolled up.
   const following = useRef(true);
@@ -625,11 +626,18 @@ export function ThreadPage() {
               onSend={send}
             >
               {thread && (
-                <AccessPicker
-                  value={thread.approvals}
-                  locked={thread.harness === 'codex'}
-                  onChange={(approvals) => api('PATCH', `/api/threads/${threadId}`, { approvals })}
-                />
+                <>
+                  <ModelPicker
+                    thread={thread}
+                    options={options}
+                    onChange={(change) => api('PATCH', `/api/threads/${threadId}`, change)}
+                  />
+                  <AccessPicker
+                    value={thread.approvals}
+                    locked={thread.harness === 'codex'}
+                    onChange={(approvals) => api('PATCH', `/api/threads/${threadId}`, { approvals })}
+                  />
+                </>
               )}
             </Composer>
           </div>
