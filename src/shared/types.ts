@@ -146,6 +146,15 @@ export type SkillFolder = {
 
 export type Project = { id: string; name: string; path: string };
 
+// The folders inside the folder `path` of this computer. `repo`: it holds a git repo.
+// `parent` is null at the top.
+export type FolderListing = {
+  path: string;
+  parent: string | null;
+  repo: boolean;
+  folders: { name: string; path: string; repo: boolean }[];
+};
+
 // A message sent on its own, on `days` (0 = Sunday) at `time` ("HH:MM", this computer's clock).
 // Each run is a new thread with these settings. `lastRun`: its thread, or why none was started.
 export type Automation = {
