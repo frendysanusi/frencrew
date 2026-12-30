@@ -115,6 +115,9 @@ export function remoteOf(typed: string) {
   return { url, name: path.split('/').at(-1) as string, page: `https://${host}/${path}` };
 }
 
+const GITHUB = 'github.com';
+// Answers git's question for a password with the token in the environment.
+const HELPER = '!f() { echo username=x-access-token; echo "password=$FRENCREW_GITHUB_TOKEN"; }; f';
 const CLONE_MS = 15 * 60_000;
 const FETCH_MS = 30_000;
 const PUSH_MS = 5 * 60_000;
@@ -147,10 +150,33 @@ export type Projects = ReturnType<typeof createProjects>;
 // is not asked twice within `freshMs`.
 export function createProjects(
   db: BetterSQLite3Database<typeof schema>,
-  remotes: { clones?: string; env?: Record<string, string>; freshMs?: number } = {},
+  remotes: {
+    clones?: string;
+    env?: Record<string, string>;
+    freshMs?: number;
+    // A GitHub sign-in of frencrew's own, when there is one. Otherwise git signs in as it does for the user.
+    token?: () => Promise<string | null>;
+  } = {},
 ) {
   const { clones, freshMs = FRESH_MS } = remotes;
   const remoteEnv = { ...REMOTE_ENV, ...remotes.env };
+
+  // Runs git against a remote. With a sign-in of frencrew's own, GitHub over https is answered
+  // with its token for this one command: it is in the command's environment, never in a file,
+  // an argument or the clone's config.
+  async function online(rest: string[], timeout: number, path?: string) {
+    const token = await remotes.token?.().catch(() => null);
+    const login = token
+      ? [
+          ...['-c', `credential.https://${GITHUB}.helper=`],
+          ...['-c', `credential.https://${GITHUB}.helper=${HELPER}`],
+        ]
+      : [];
+    return run('git', [...(path ? ['-C', path] : []), ...GIT, ...login, ...rest], {
+      env: { ...remoteEnv, ...(token && { FRENCREW_GITHUB_TOKEN: token }) },
+      timeout,
+    });
+  }
   const toProject = (row: typeof projects.$inferSelect): Project => ({
     id: row.id,
     name: row.name,
@@ -212,10 +238,7 @@ export function createProjects(
     mkdirSync(clones, { recursive: true, mode: 0o700 });
     const path = join(realpathSync(clones), `${id}.git`);
     try {
-      await run('git', [...GIT, 'clone', '-q', '--bare', '--', remote.url, path], {
-        env: remoteEnv,
-        timeout: CLONE_MS,
-      });
+      await online(['clone', '-q', '--bare', '--', remote.url, path], CLONE_MS);
       // Its branches are the remote's branches.
       await git(path, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*');
     } catch (error) {
@@ -236,8 +259,8 @@ export function createProjects(
     const { path, remote } = need(id);
     if (!remote || Date.now() - (fetched.get(id) ?? 0) < freshMs) return;
     fetched.set(id, Date.now());
-    await run('git', args(path, ['fetch', '-q', 'origin']), { env: remoteEnv, timeout: FETCH_MS }).catch(
-      (error) => console.error(`projects: fetching ${remote} failed: ${said(error)}`),
+    await online(['fetch', '-q', 'origin'], FETCH_MS, path).catch((error) =>
+      console.error(`projects: fetching ${remote} failed: ${said(error)}`),
     );
   }
 
@@ -248,10 +271,7 @@ export function createProjects(
     if (!remote) return null;
     const ref = `refs/heads/${name}`;
     try {
-      await run('git', args(path, ['push', '-q', 'origin', `${ref}:${ref}`]), {
-        env: remoteEnv,
-        timeout: PUSH_MS,
-      });
+      await online(['push', '-q', 'origin', `${ref}:${ref}`], PUSH_MS, path);
     } catch (error) {
       await git(path, 'update-ref', '-d', ref).catch(() => {});
       throw new ProjectError(

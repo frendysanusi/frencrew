@@ -115,6 +115,7 @@ Threads never see each other's files or sessions.
 **Credentials**
 - Claude and ChatGPT logins: you sign in through the official CLI, run inside a sandbox. The login is stored in a private Docker volume, and frencrew never reads it.
 - Free-provider API keys: kept in `~/.frencrew/secrets` (`chmod 600`) and passed only to the process that needs them.
+- GitHub (a plugin, optional): you sign in through GitHub's own CLI, run inside a sandbox, and the login is stored in a Docker volume of its own that no conversation's sandbox is given. frencrew reads its token only to hand it to git on the host for one clone, fetch or push, and keeps it in memory. Without the plugin, git on the host signs in as it does for you.
 - Never stored in the database, logs or browser.
 
 **Performance (same as the bare CLI)**

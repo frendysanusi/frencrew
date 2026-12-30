@@ -30,6 +30,9 @@ export type SandboxVersions = {
 
 export type SignInStart = { url: string; code?: string };
 
+// The GitHub plugin. `connected`: frencrew has a GitHub sign-in of its own.
+export type GitHubStatus = { connected: boolean; signingIn?: 'waiting' | 'done' | 'failed' };
+
 export type Thread = {
   // Which CLI runs the conversation.
   harness: Cli;
