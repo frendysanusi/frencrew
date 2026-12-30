@@ -783,6 +783,15 @@ describe('threads API', () => {
     expect((await t.call('POST', `/${id}/requests/${card.id}`, { optionId: 'reject' })).status).toBe(404);
   });
 
+  it('starts in Auto when no access mode is picked', async () => {
+    const t = setup();
+    const res = await t.call('POST', '', { text: 'hi', model: 'haiku' });
+    const { id } = (await res.json()) as { id: string };
+    await t.settled(id);
+    expect((await t.detail(id)).thread.approvals).toBe('auto');
+    expect(t.calls.find((c) => c.method === 'session/set_mode')?.params.modeId).toBe('auto');
+  });
+
   it('asks nothing in Full access, and follows a switch on a running session', async () => {
     const t = setup();
     const { id } = await t.create('ASK', 'full');

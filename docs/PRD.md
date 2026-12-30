@@ -28,7 +28,7 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 │  frencrew ●2 │  ▸ Edited src/auth.ts  +12 −3         │  - if (user)   │
 │ 💬 ASSISTANT │  ▸ Ran pnpm test ✓                    │  + if (session)│
 │ ⏰ AUTOMATIONS│  ┌ Run `rm -rf dist`? Allow │ Deny ┐  │ [Bring to repo]│
-│ ⚙ Settings   │ [Opus ▾][High ▾][Ask first ▾] Send   │                │
+│ ⚙ Settings   │ [Opus ▾][High ▾][Auto ▾]      Send   │                │
 └──────────────┴──────────────────────────────────────┴────────────────┘
 ```
 
@@ -69,7 +69,7 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 |---|---|---|
 | Files | Read-only · Read-write | Read-write |
 | Network | Open (LAN and host blocked) · Offline | Open |
-| Approvals | Ask first (Claude only) · Auto (Claude only) · Full access | Ask first (Claude), Full access (Codex) |
+| Approvals | Ask first (Claude only) · Auto (Claude only) · Full access | Auto (Claude), Full access (Codex) |
 
 Threads never see each other's files or sessions.
 
