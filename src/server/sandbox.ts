@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createWriteStream, readFileSync } from 'node:fs';
+import { createWriteStream, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough, Readable, Transform, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import Docker from 'dockerode';
-import type { Cli } from '../shared/types.ts';
+import type { Cli, Versions } from '../shared/types.ts';
 
 const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
 export const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
@@ -38,20 +38,93 @@ const LOGIN_FILES = [
   { cli: 'codex', file: '.codex/auth.json', back: true },
 ];
 
+const VERSION = /^\d+\.\d+\.\d+$/;
+const PARTS = ['CLAUDE_CODE', 'CLAUDE_ACP', 'CODEX', 'CODEX_ACP'] as const;
+// How many updates can be rolled back.
+const MAX_HISTORY = 20;
+
+// Versions as given, if each is a plain version number: they end up in a command of the image's build.
+export function readVersions(given: unknown): Versions | null {
+  const found = (given ?? {}) as Record<string, unknown>;
+  const all = PARTS.every((part) => typeof found[part] === 'string' && VERSION.test(found[part]));
+  return all ? (Object.fromEntries(PARTS.map((part) => [part, found[part]])) as Versions) : null;
+}
+
 export type Sandboxes = ReturnType<typeof createSandboxes>;
 
-export function createSandboxes(prefix: string, docker = new Docker()) {
+// `versionsFile`: where the versions the user chose over the tested ones are kept, if anywhere.
+export function createSandboxes(prefix: string, docker = new Docker(), versionsFile?: string) {
   const network = `${prefix}-open`;
   // No route out at all. Offline sandboxes sit here, with the proxy as their only neighbour of use.
   const offline = `${prefix}-offline`;
   const proxy = `${prefix}-proxy`;
   const loginVolume = `${prefix}-login`;
   const labels = { 'frencrew.prefix': prefix };
-  const hash = createHash('sha256');
-  for (const file of IMAGE_FILES) hash.update(readFileSync(join(SANDBOX_DIR, file)));
-  const image = `${IMAGE_REPO}:${hash.digest('hex').slice(0, 12)}`;
+  const dockerfile = readFileSync(join(SANDBOX_DIR, 'Dockerfile'), 'utf8');
+  const tested = readVersions(
+    Object.fromEntries(
+      [...dockerfile.matchAll(/^ARG (\w+)=(\S+)$/gm)].map(([, name, value]) => [name, value]),
+    ),
+  );
+  if (!tested) throw new Error('the Dockerfile does not name the versions to install');
+  // An image is named by what it is built from, so another choice of versions is another image.
+  const tagOf = (chosen: Versions) => {
+    const hash = createHash('sha256');
+    for (const file of IMAGE_FILES) hash.update(readFileSync(join(SANDBOX_DIR, file)));
+    if (JSON.stringify(chosen) !== JSON.stringify(tested)) hash.update(JSON.stringify(chosen));
+    return `${IMAGE_REPO}:${hash.digest('hex').slice(0, 12)}`;
+  };
+  // What was chosen over the Dockerfile's versions, and what was installed before each update,
+  // oldest first: a rollback goes back one update at a time.
+  const saved = (): { installed: Versions | null; history: Versions[] } => {
+    try {
+      const kept = JSON.parse(readFileSync(versionsFile as string, 'utf8'));
+      const history = Array.isArray(kept.history) ? kept.history.map(readVersions) : [];
+      return { installed: readVersions(kept.installed), history: history.filter((v: unknown) => v !== null) };
+    } catch {
+      return { installed: null, history: [] };
+    }
+  };
+  const kept = saved();
+  let installed = kept.installed ?? tested;
+  let history = kept.history;
+  let image = tagOf(installed);
   let building: Promise<string> | undefined;
   let imageState: 'missing' | 'building' | 'ready' | 'failed' = 'missing';
+
+  // Builds the image with other versions and uses it from then on: for new sandboxes, as the ones
+  // that run keep theirs. If it does not build, the image there was stays in use.
+  async function setVersions(chosen: Versions, earlier: Versions[]) {
+    const before = { installed, image };
+    installed = chosen;
+    image = tagOf(chosen);
+    building = undefined;
+    try {
+      await ensureImage();
+    } catch (error) {
+      ({ installed, image } = before);
+      building = undefined;
+      await ensureImage().catch(() => {});
+      throw error;
+    }
+    history = earlier;
+    if (!versionsFile) return;
+    if (!history.length && JSON.stringify(chosen) === JSON.stringify(tested)) {
+      rmSync(versionsFile, { force: true });
+    } else writeFileSync(versionsFile, JSON.stringify({ installed, history }), { mode: 0o600 });
+  }
+
+  // Installs other versions, and remembers the ones there were.
+  const update = (chosen: Versions) =>
+    JSON.stringify(chosen) === JSON.stringify(installed)
+      ? Promise.resolve()
+      : setVersions(chosen, [...history, installed].slice(-MAX_HISTORY));
+
+  // Back to what was installed before the last update.
+  const rollback = () => {
+    const previous = history.at(-1);
+    return previous ? setVersions(previous, history.slice(0, -1)) : Promise.resolve();
+  };
 
   function ensureImage(): Promise<string> {
     if (!building) {
@@ -74,7 +147,10 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
   async function buildImage() {
     const existing = await docker.listImages({ filters: { reference: [IMAGE_REPO] } });
     if (existing.some((i) => i.RepoTags?.includes(image))) return image;
-    const stream = await docker.buildImage({ context: SANDBOX_DIR, src: IMAGE_FILES }, { t: image });
+    const stream = await docker.buildImage(
+      { context: SANDBOX_DIR, src: IMAGE_FILES },
+      { t: image, buildargs: installed },
+    );
     await new Promise<void>((resolve, reject) =>
       docker.modem.followProgress(stream, (error: Error | null, output: { error?: string }[]) => {
         const failed = error?.message ?? output.find((o) => o.error)?.error;
@@ -697,7 +773,12 @@ done`;
   }
 
   return {
-    image,
+    get image() {
+      return image;
+    },
+    versions: () => ({ installed, previous: history.at(-1) ?? null }),
+    update,
+    rollback,
     network,
     offline,
     loginVolume,

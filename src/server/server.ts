@@ -12,10 +12,11 @@ import { type Automations, automationRoutes, createAutomations } from './automat
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
 import { createProjects, type Projects, projectRoutes } from './projects.ts';
-import { createSandboxes, SKILLS_DIR } from './sandbox.ts';
+import { createSandboxes, type Sandboxes, SKILLS_DIR } from './sandbox.ts';
 import { createSignIn, type SignIn, signInRoutes } from './signin.ts';
 import { createSkills, type Skills, skillRoutes } from './skills.ts';
 import { createThreads, type Threads, threadRoutes } from './threads.ts';
+import { updateRoutes } from './updates.ts';
 import { attachWebSocket } from './ws.ts';
 
 const WEB_DIR = fileURLToPath(new URL('../../dist/web', import.meta.url));
@@ -28,6 +29,7 @@ export function createApp(
   projects?: Projects,
   skills?: Skills,
   automations?: Automations,
+  sandboxes?: Sandboxes,
 ) {
   const app = new Hono();
   app.get('/api/login', login(token));
@@ -38,6 +40,12 @@ export function createApp(
   if (projects) app.route('/api/projects', projectRoutes(projects));
   if (skills) app.route('/api/skills', skillRoutes(skills));
   if (automations) app.route('/api/automations', automationRoutes(automations));
+  // Another image may offer other models, like another login does.
+  if (sandboxes)
+    app.route(
+      '/api/sandbox',
+      updateRoutes(sandboxes, () => threads?.loginChanged()),
+    );
   app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
   if (webDir) {
     app.use('/*', serveStatic({ root: webDir }));
@@ -46,8 +54,9 @@ export function createApp(
   return app;
 }
 
-export async function startServer(config: Config, sandboxes = createSandboxes(config.prefix)) {
+export async function startServer(config: Config, given?: Sandboxes) {
   const home = ensureHome(config.home);
+  const sandboxes = given ?? createSandboxes(config.prefix, undefined, join(home, 'versions.json'));
   const token = loadToken(home);
   const { db, sqlite } = openDb(home);
   const signIn = createSignIn(sandboxes, config.prefix, () => threads.loginChanged());
@@ -77,7 +86,7 @@ export async function startServer(config: Config, sandboxes = createSandboxes(co
   const automations = createAutomations({ db, threads });
   automations.start();
   const web = existsSync(WEB_DIR) ? WEB_DIR : null;
-  const app = createApp(token, web, signIn, threads, projects, skills, automations);
+  const app = createApp(token, web, signIn, threads, projects, skills, automations, sandboxes);
 
   const server = await new Promise<Server>((resolve) => {
     const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>
