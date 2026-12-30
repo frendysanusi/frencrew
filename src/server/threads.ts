@@ -832,7 +832,7 @@ export function createThreads({
     const text = message(input.text);
     const { model, effort, files: access = 'read_write', network = 'open', harness = 'claude' } = input;
     if (harness !== 'claude' && harness !== 'codex') throw new ThreadError(400, 'Pick a model.');
-    const approvals = harness === 'codex' ? 'full' : (input.approvals ?? 'ask');
+    const approvals = harness === 'codex' ? 'full' : (input.approvals ?? 'auto');
     if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
     if (access !== 'read_write' && access !== 'read_only')
       throw new ThreadError(400, 'Pick a files setting.');

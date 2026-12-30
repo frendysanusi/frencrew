@@ -24,7 +24,7 @@ export type Picked = {
 export const PICKED: Picked = {
   model: '',
   effort: '',
-  approvals: 'ask',
+  approvals: 'auto',
   files: 'read_write',
   network: 'open',
 };
