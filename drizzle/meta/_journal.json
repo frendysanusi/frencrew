@@ -64,6 +64,13 @@
       "when": 1797497129094,
       "tag": "0008_thread_report",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798612297156,
+      "tag": "0009_thread_synced_commit",
+      "breakpoints": true
     }
   ]
 }

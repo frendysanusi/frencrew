@@ -113,7 +113,7 @@ type Deps = {
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
   codexSignedIn?: () => Promise<boolean>;
-  projects?: Pick<Projects, 'source' | 'identity' | 'bring' | 'suggest'>;
+  projects?: Pick<Projects, 'source' | 'identity' | 'bring' | 'suggest' | 'tip' | 'since'>;
   // Where uploaded files wait. Without it, nothing can be attached.
   uploads?: string;
   // The user's own skills a conversation gets: those for everywhere and those for its project.
@@ -423,6 +423,42 @@ export function createThreads({
     }
   }
 
+  // Before a turn of a project thread: if its branch moved in the user's repo since the copy was
+  // made or last brought up to date, the copy is given the new commits. Returns what the agent is
+  // told about it. Never a reason for the turn to fail.
+  async function refresh(id: string) {
+    const row = find(id);
+    if (!projects || !row?.projectId || !row.branch) return;
+    const { projectId, branch } = row;
+    const have = row.syncedCommit ?? row.baseCommit;
+    try {
+      const tip = have && (await projects.tip(projectId, branch));
+      if (!have || !tip || tip === have) return;
+      const { container, work } = names(id);
+      const bundle = await projects.since(projectId, branch, have);
+      const state = await sb.sync(`${container}-sync`, work, bundle, { branch, prev: have });
+      if (gone(id)) return;
+      // Where the changes are measured from follows the work: to the new commit when the workspace
+      // moved along with it, and to the last one given when the agent had built on that.
+      const baseCommit = state === 'forwarded' ? tip : state === 'adopted' ? have : row.baseCommit;
+      db.update(threads).set({ syncedCommit: tip, baseCommit }).where(eq(threads.id, id)).run();
+      const short = tip.slice(0, 7);
+      add(id, {
+        id: randomUUID(),
+        kind: 'notice',
+        text:
+          state === 'forwarded'
+            ? `${branch} moved in your repo. The sandbox's copy is now at ${short}.`
+            : `${branch} moved in your repo to ${short}. The sandbox has it as origin/${branch}; the work here is not rebased yet.`,
+      });
+      return state === 'forwarded'
+        ? `(frencrew: the branch ${branch} got new commits in the user's repo. Nothing had changed in this workspace, so it was moved along to them and is now at ${short}. Files may differ from what you read before.)`
+        : `(frencrew: the branch ${branch} got new commits in the user's repo. origin/${branch} in this workspace now points at them, ${short}. The work here was left as it is: merge or rebase only if the user asks.)`;
+    } catch (error) {
+      console.error(`thread ${id}: updating the copy of the repo failed: ${(error as Error).message}`);
+    }
+  }
+
   // A fresh sandbox for the thread, with nothing running in it yet.
   async function boot(row: Row, aborted: () => boolean) {
     const { container, home, work } = names(row.id);
@@ -581,6 +617,9 @@ export function createThreads({
       // Every turn starts in the mode the thread has now, whatever happened since the last one.
       await setMode(live, find(id)?.approvals ?? 'ask');
       let text = item.text;
+      const moved = await refresh(id);
+      if (stoppedNow()) throw new Stopped();
+      if (moved) text += `\n\n${moved}`;
       if (files.length) {
         const { container, work } = names(id);
         await sb.attach(
@@ -683,8 +722,9 @@ export function createThreads({
     generation.set(id, stopCount(id) + 1);
     waiting.get(id)?.();
     closeAsks(id);
-    // Ends a copy of attached files, which runs before the turn has anything to cancel.
+    // Ends a copy of attached files or of new commits, which runs before the turn has anything to cancel.
     sb.remove(`${names(id).container}-files`).catch(() => {});
+    sb.remove(`${names(id).container}-sync`).catch(() => {});
     const running = turns.get(id);
     const live = sessions.get(id);
     // A sandbox that is still starting has no turn to cancel, so it is ended instead.
@@ -699,7 +739,7 @@ export function createThreads({
 
   function kill(id: string) {
     const { container } = names(id);
-    const done = Promise.all([sb.remove(container), sb.remove(`${container}-files`)])
+    const done = Promise.all(['', '-files', '-sync'].map((helper) => sb.remove(`${container}${helper}`)))
       .catch(() => {})
       .then(() => {
         sessions.delete(id);
@@ -892,7 +932,7 @@ export function createThreads({
     const row = need(id);
     if (deleted.has(id)) throw new ThreadError(404, 'This conversation was deleted.');
     if (!row.projectId || !row.branch) throw new ThreadError(404, 'This conversation has no repo.');
-    const reading = sb.diff(names(id).work, row.baseCommit, row.branch, MAX_DIFF);
+    const reading = sb.diff(names(id).work, row.baseCommit, row.branch, MAX_DIFF, row.syncedCommit);
     // A read holds the workspace, so Delete waits for it.
     const mine = reads.get(id) ?? new Set();
     reads.set(id, mine.add(reading));
@@ -912,7 +952,7 @@ export function createThreads({
     if (!projects || !row.projectId || !row.branch)
       throw new ThreadError(404, 'This conversation has no repo.');
     if (deleted.has(id)) throw new ThreadError(404, 'This conversation was deleted.');
-    const reading = sb.commits(names(id).work, row.baseCommit, row.branch);
+    const reading = sb.commits(names(id).work, row.baseCommit, row.branch, row.syncedCommit);
     const mine = reads.get(id) ?? new Set();
     reads.set(id, mine.add(reading));
     const [made, branch] = await Promise.all([
@@ -956,6 +996,7 @@ export function createThreads({
           { ...who, message },
           bundle,
           MAX_BRING,
+          row.syncedCommit,
         );
         if (packed.status === 6) throw new ThreadError(409, 'There are no changes to bring.');
         if (packed.status === 3)
@@ -968,7 +1009,8 @@ export function createThreads({
         }
         if (packed.big) throw new ThreadError(413, 'The changes are too large to bring.');
         if (packed.status !== 0) throw new Error(`packing the changes failed: ${packed.error}`);
-        done = await projects.bring(projectId, input.branch, bundle, row.baseCommit);
+        const bases = [row.baseCommit, row.syncedCommit].filter((commit) => commit !== null);
+        done = await projects.bring(projectId, input.branch, bundle, bases);
       } catch (error) {
         failure = error instanceof ProjectError ? new ThreadError(error.status, error.message) : error;
       } finally {
@@ -1083,6 +1125,7 @@ export function createThreads({
       closeAsks(id);
       // Removing the sandbox ends a running turn, so the wait below is short.
       await sb.remove(`${container}-files`);
+      await sb.remove(`${container}-sync`);
       await sb.remove(container);
       await chains.get(id);
       await retire(id);

@@ -93,6 +93,8 @@ export const threads = sqliteTable('threads', {
   branch: text('branch'),
   // The commit that branch was at when the clone was made: what the thread's changes are measured from.
   baseCommit: text('base_commit'),
+  // The newest commit of that branch the clone was given since, once the branch moved in the repo.
+  syncedCommit: text('synced_commit'),
   createdAt: createdAt(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
     .notNull()

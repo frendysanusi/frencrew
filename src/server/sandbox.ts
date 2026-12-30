@@ -347,22 +347,60 @@ git rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}" || true`;
     return /^[0-9a-f]{40,64}$/.test(commit) ? commit : undefined;
   }
 
+  // Brings a workspace's note of where `branch` is in the user's repo up to date, from a bundle of
+  // the commits it lacks. The files and the work branch stay as they are, unless nothing was done
+  // there yet: then they move along with the branch (`forwarded`). `adopted`: the work already
+  // builds on `prev`, the newest commit the workspace was given before. Git's hooks stay off.
+  async function sync(
+    name: string,
+    workspace: string,
+    bundle: () => Readable,
+    repo: { branch: string; prev: string },
+  ) {
+    const script = `cd /workspace && [ -d .git ] || exit 3
+cat > .git/in.bundle || exit 1
+git() { command git -c core.hooksPath=/dev/null "$@"; }
+head=$(git rev-parse -q --verify 'HEAD^{commit}')
+state=fetched
+if [ "$head" = "$PREV" ] && [ -z "$(git status --porcelain 2>/dev/null | head -c 1)" ]; then state=clean
+elif [ -n "$head" ] && git merge-base --is-ancestor "$PREV" "$head" 2>/dev/null; then state=adopted; fi
+git fetch -q .git/in.bundle "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"; fetched=$?
+rm -f .git/in.bundle; [ $fetched = 0 ] || exit 1
+if [ $state = clean ]; then
+  git merge -q --ff-only "refs/remotes/origin/$BRANCH" >/dev/null 2>&1 && state=forwarded || state=fetched
+fi
+echo $state`;
+    const env = [`BRANCH=${repo.branch}`, `PREV=${repo.prev}`];
+    const said = (await feed(name, workspace, script, env, bundle, 'updating the copy of the repo')).trim();
+    return said === 'forwarded' || said === 'adopted' ? said : 'fetched';
+  }
+
   // The start of a script that looks at a workspace's repo without trusting it. The repo is the
   // agent's, so its config is never used: a git folder of our own borrows its objects and looks at
   // its files, and no program a config or attribute names can run. It ends 3 when there is no repo
-  // yet and 4 when the commit to measure from is not in it.
+  // yet and 4 when the commit to measure from is not in it. That commit is `BASE`, or `NEXT` (a
+  // newer commit of the user's branch, given to the workspace since) once the work builds on it.
   const OWN_GIT = `cd /workspace && [ -d .git ] || exit 3
 export HOME=/tmp GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 [ -n "$BASE" ] || BASE=$(git --git-dir=.git rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}") || exit 3
+at=$(git --git-dir=.git rev-parse --verify -q 'HEAD^{commit}')
 format=sha1; grep -qi 'objectformat *= *sha256' .git/config && format=sha256
 git init -q --object-format=$format /tmp/own && echo /workspace/.git/objects > /tmp/own/.git/objects/info/alternates || exit 1
 export GIT_DIR=/tmp/own/.git GIT_WORK_TREE=/workspace
-git cat-file -e "$BASE^{commit}" 2>/dev/null || exit 4`;
+git cat-file -e "$BASE^{commit}" 2>/dev/null || exit 4
+[ -z "$NEXT" ] || [ -z "$at" ] || ! git merge-base --is-ancestor "$NEXT" "$at" 2>/dev/null || BASE=$NEXT`;
+
+  // What those scripts are told: where the thread started, and what it was given since.
+  const measured = (base: string | null, branch: string, next?: string | null) => [
+    `BASE=${base ?? ''}`,
+    `BRANCH=${branch}`,
+    `NEXT=${next ?? ''}`,
+  ];
 
   // The messages of the commits made in a workspace since the commit `base`, oldest first: at most
   // the 20 newest. Of a single commit the whole message, of several their first lines. None when
   // there is no repo or no such commit.
-  async function commits(workspace: string, base: string | null, branch: string) {
+  async function commits(workspace: string, base: string | null, branch: string, next?: string | null) {
     const script = `${OWN_GIT}
 head=$(git --git-dir=/workspace/.git rev-parse -q --verify 'HEAD^{commit}') || exit 0
 format=%s; [ "$(git rev-list --count -n 2 "$BASE..$head")" != 1 ] || format=%B
@@ -372,7 +410,7 @@ git log -n 20 --reverse --format=$format%x00 "$BASE..$head" | head -c 20000`;
       Labels: labels,
       User: 'agent',
       Entrypoint: ['sh', '-c', script],
-      Env: [`BASE=${base ?? ''}`, `BRANCH=${branch}`],
+      Env: measured(base, branch, next),
       HostConfig: {
         ...LOCKED,
         Binds: [`${workspace}:/workspace:ro`],
@@ -405,6 +443,7 @@ git log -n 20 --reverse --format=$format%x00 "$BASE..$head" | head -c 20000`;
     commit: { name: string; email: string; message: string },
     to: string,
     limit: number,
+    next?: string | null,
   ) {
     const script = `${OWN_GIT}
 git read-tree "$BASE" && git add -A -- . ':(exclude)attachments' >/dev/null || exit 1
@@ -418,8 +457,7 @@ git update-ref refs/heads/out "$made" && git bundle create -q - refs/heads/out "
       User: 'agent',
       Entrypoint: ['sh', '-c', script],
       Env: [
-        `BASE=${base ?? ''}`,
-        `BRANCH=${branch}`,
+        ...measured(base, branch, next),
         `MESSAGE=${commit.message}`,
         ...['AUTHOR', 'COMMITTER'].flatMap((who) => [
           `GIT_${who}_NAME=${commit.name}`,
@@ -476,7 +514,13 @@ git update-ref refs/heads/out "$made" && git bundle create -q - refs/heads/out "
   // uncommitted and new files alike, without `attachments`. Without `base`, the clone's own note of
   // where `branch` started is used. At most `limit` bytes are returned, ending on a whole line.
   // Nothing is copied: files are listed in our index and read where they are, whatever their size.
-  async function diff(workspace: string, base: string | null, branch: string, limit: number) {
+  async function diff(
+    workspace: string,
+    base: string | null,
+    branch: string,
+    limit: number,
+    next?: string | null,
+  ) {
     const script = `${OWN_GIT}
 git read-tree "$BASE" && git add -N -- . ':(exclude)attachments' >/dev/null || exit 1
 { git -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv -M "$BASE" -- . ':(exclude)attachments'; echo $? > /tmp/status; } | head -c ${limit + 1}
@@ -487,7 +531,7 @@ case "$(cat /tmp/status)" in 0|141) exit 0 ;; *) exit 1 ;; esac`;
       Labels: labels,
       User: 'agent',
       Entrypoint: ['sh', '-c', script],
-      Env: [`BASE=${base ?? ''}`, `BRANCH=${branch}`],
+      Env: measured(base, branch, next),
       HostConfig: {
         ...LOCKED,
         Binds: [`${workspace}:/workspace:ro`],
@@ -694,6 +738,7 @@ done`;
     start,
     ensureProxy,
     seed,
+    sync,
     diff,
     commits,
     pack,
