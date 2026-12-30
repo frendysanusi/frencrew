@@ -113,7 +113,7 @@ export function HomePage() {
   );
 }
 
-function ThreadCard(props: { thread: Thread; where: string; now: number; urgent?: boolean }) {
+export function ThreadCard(props: { thread: Thread; where: string; now: number; urgent?: boolean }) {
   const { thread } = props;
   return (
     <Link

@@ -1,10 +1,12 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { FolderGit2, FolderOpen, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { FolderPicker } from './folders.tsx';
+import { ThreadCard } from './home.tsx';
 import { Empty } from './layout.tsx';
+import { listed } from './sidebar.tsx';
 import { primary } from './signin.tsx';
 import { NewThread } from './thread.tsx';
 
@@ -109,6 +111,28 @@ export function ProjectsPage() {
 export function ProjectPage() {
   const { projectId } = useParams({ strict: false }) as { projectId: string };
   const project = useStore((s) => s.projects.find((p) => p.id === projectId));
+  const threads = useStore((s) => s.threads);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
   if (!project) return <p className="p-8 text-sm text-muted-foreground">This project is not in frencrew.</p>;
-  return <NewThread key={project.id} project={project} />;
+  const mine = listed(threads).filter((t) => t.projectId === project.id);
+  return (
+    <NewThread key={project.id} project={project}>
+      {mine.length > 0 && (
+        <section className="mt-4">
+          <h2 className="mb-2 text-sm font-medium">Conversations in this project</h2>
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {mine.map((thread) => (
+              <li key={thread.id}>
+                <ThreadCard thread={thread} where={thread.branch ?? project.name} now={now} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </NewThread>
+  );
 }

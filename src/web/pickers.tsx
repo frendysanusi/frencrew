@@ -24,7 +24,7 @@ export type Picked = {
 export const PICKED: Picked = {
   model: '',
   effort: '',
-  approvals: 'ask',
+  approvals: 'auto',
   files: 'read_write',
   network: 'open',
 };
@@ -273,6 +273,84 @@ export function AccessPicker(props: {
           <SelectItem value="ask">{ACCESS.ask}</SelectItem>
           <SelectItem value="auto">{ACCESS.auto}</SelectItem>
           <SelectItem value="full">{ACCESS.full}</SelectItem>
+        </SelectContent>
+      </Select>
+      {error && <span className="text-sm text-destructive">{error}</span>}
+    </>
+  );
+}
+
+// The model and reasoning level of a running conversation, which can change between messages.
+// Only its own CLI's models are offered: the session lives in that CLI.
+export function ModelPicker(props: {
+  thread: Pick<Thread, 'harness' | 'model' | 'effort'>;
+  options: ThreadOptions | null;
+  onChange: (change: { model: string; effort: string | null }) => unknown;
+}) {
+  const { thread, options } = props;
+  const [error, setError] = useState('');
+  const picked = (model: string) => ({
+    ...PICKED,
+    model: `${thread.harness}:${model}`,
+    effort: thread.effort ?? '',
+  });
+  const { efforts, effort } = settle(options, picked(thread.model));
+  const models = (thread.harness === 'codex' ? options?.codex?.models : options?.models) ?? [];
+  const change = async (next: { model: string; effort: string | null }) => {
+    setError('');
+    try {
+      await props.onChange(next);
+    } catch (failure) {
+      setError((failure as Error).message);
+    }
+  };
+  return (
+    <>
+      <Select
+        value={thread.model}
+        disabled={!options}
+        // A level the new model does not take goes back to the default.
+        onValueChange={(model) => change({ model, effort: settle(options, picked(model)).effort || null })}
+      >
+        <SelectTrigger
+          size="sm"
+          aria-label="Model"
+          title="The model answers from your next message on. Models of the other CLI need a new conversation."
+          className="max-w-48 cursor-pointer"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {!models.some((m) => m.value === thread.model) && (
+            <SelectItem value={thread.model}>{thread.model}</SelectItem>
+          )}
+          {models.map((m) => (
+            <SelectItem key={m.value} value={m.value} title={m.description}>
+              {m.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select
+        value={effort || 'default'}
+        disabled={!options}
+        onValueChange={(next) => change({ model: thread.model, effort: next === 'default' ? null : next })}
+      >
+        <SelectTrigger
+          size="sm"
+          aria-label="Reasoning level"
+          title="How hard the model thinks before it answers. Higher is slower."
+          className="cursor-pointer"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {!efforts.some((e) => e.value === 'default') && <SelectItem value="default">Default</SelectItem>}
+          {efforts.map((e) => (
+            <SelectItem key={e.value} value={e.value}>
+              {e.value === 'default' ? 'Default' : e.name}
+            </SelectItem>
+          ))}
         </SelectContent>
       </Select>
       {error && <span className="text-sm text-destructive">{error}</span>}
