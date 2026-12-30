@@ -322,10 +322,11 @@ export function createSandboxes(prefix: string, docker = new Docker()) {
     name: string,
     workspace: string,
     bundle: () => Readable,
-    repo: { branch: string; work: string; name: string; email: string; format: string },
+    // `dir`: where in the workspace the repo goes, when that is not the whole of it.
+    repo: { branch: string; work: string; name: string; email: string; format: string; dir?: string },
   ) {
-    const script = `cd /workspace
-if [ "$(git config frencrew.seeded 2>/dev/null)" != true ]; then
+    const script = `mkdir -p "/workspace/$DIR" && cd "/workspace/$DIR" || exit 1
+if [ "$(git config --local frencrew.seeded 2>/dev/null)" != true ]; then
 find . -mindepth 1 -delete
 git init -q --object-format="$FORMAT" . && cat > .git/in.bundle &&
 git fetch -q .git/in.bundle "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" && rm .git/in.bundle &&
@@ -340,6 +341,7 @@ git rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}" || true`;
       `NAME=${repo.name}`,
       `EMAIL=${repo.email}`,
       `FORMAT=${repo.format}`,
+      `DIR=${repo.dir ?? ''}`,
     ];
     const commit = (
       await feed(name, workspace, script, env, bundle, 'copying the repo into the sandbox')
@@ -355,9 +357,9 @@ git rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}" || true`;
     name: string,
     workspace: string,
     bundle: () => Readable,
-    repo: { branch: string; prev: string },
+    repo: { branch: string; prev: string; dir?: string },
   ) {
-    const script = `cd /workspace && [ -d .git ] || exit 3
+    const script = `cd "/workspace/$DIR" && [ -d .git ] || exit 3
 cat > .git/in.bundle || exit 1
 git() { command git -c core.hooksPath=/dev/null "$@"; }
 head=$(git rev-parse -q --verify 'HEAD^{commit}')
@@ -370,7 +372,7 @@ if [ $state = clean ]; then
   git merge -q --ff-only "refs/remotes/origin/$BRANCH" >/dev/null 2>&1 && state=forwarded || state=fetched
 fi
 echo $state`;
-    const env = [`BRANCH=${repo.branch}`, `PREV=${repo.prev}`];
+    const env = [`BRANCH=${repo.branch}`, `PREV=${repo.prev}`, `DIR=${repo.dir ?? ''}`];
     const said = (await feed(name, workspace, script, env, bundle, 'updating the copy of the repo')).trim();
     return said === 'forwarded' || said === 'adopted' ? said : 'fetched';
   }
@@ -380,29 +382,37 @@ echo $state`;
   // its files, and no program a config or attribute names can run. It ends 3 when there is no repo
   // yet and 4 when the commit to measure from is not in it. That commit is `BASE`, or `NEXT` (a
   // newer commit of the user's branch, given to the workspace since) once the work builds on it.
-  const OWN_GIT = `cd /workspace && [ -d .git ] || exit 3
+  // `DIR` is where the repo is in the workspace.
+  const OWN_GIT = `cd "/workspace/$DIR" && [ -d .git ] || exit 3
 export HOME=/tmp GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 [ -n "$BASE" ] || BASE=$(git --git-dir=.git rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}") || exit 3
 at=$(git --git-dir=.git rev-parse --verify -q 'HEAD^{commit}')
 format=sha1; grep -qi 'objectformat *= *sha256' .git/config && format=sha256
-git init -q --object-format=$format /tmp/own && echo /workspace/.git/objects > /tmp/own/.git/objects/info/alternates || exit 1
-export GIT_DIR=/tmp/own/.git GIT_WORK_TREE=/workspace
+git init -q --object-format=$format /tmp/own && echo "$PWD/.git/objects" > /tmp/own/.git/objects/info/alternates || exit 1
+export GIT_DIR=/tmp/own/.git GIT_WORK_TREE="$PWD"
 git cat-file -e "$BASE^{commit}" 2>/dev/null || exit 4
 [ -z "$NEXT" ] || [ -z "$at" ] || ! git merge-base --is-ancestor "$NEXT" "$at" 2>/dev/null || BASE=$NEXT`;
 
   // What those scripts are told: where the thread started, and what it was given since.
-  const measured = (base: string | null, branch: string, next?: string | null) => [
+  const measured = (base: string | null, branch: string, next?: string | null, dir = '') => [
     `BASE=${base ?? ''}`,
     `BRANCH=${branch}`,
     `NEXT=${next ?? ''}`,
+    `DIR=${dir}`,
   ];
 
   // The messages of the commits made in a workspace since the commit `base`, oldest first: at most
   // the 20 newest. Of a single commit the whole message, of several their first lines. None when
   // there is no repo or no such commit.
-  async function commits(workspace: string, base: string | null, branch: string, next?: string | null) {
+  async function commits(
+    workspace: string,
+    base: string | null,
+    branch: string,
+    next?: string | null,
+    dir = '',
+  ) {
     const script = `${OWN_GIT}
-head=$(git --git-dir=/workspace/.git rev-parse -q --verify 'HEAD^{commit}') || exit 0
+[ -n "$at" ] || exit 0; head=$at
 format=%s; [ "$(git rev-list --count -n 2 "$BASE..$head")" != 1 ] || format=%B
 git log -n 20 --reverse --format=$format%x00 "$BASE..$head" | head -c 20000`;
     const container = await docker.createContainer({
@@ -410,7 +420,7 @@ git log -n 20 --reverse --format=$format%x00 "$BASE..$head" | head -c 20000`;
       Labels: labels,
       User: 'agent',
       Entrypoint: ['sh', '-c', script],
-      Env: measured(base, branch, next),
+      Env: measured(base, branch, next, dir),
       HostConfig: {
         ...LOCKED,
         Binds: [`${workspace}:/workspace:ro`],
@@ -444,6 +454,7 @@ git log -n 20 --reverse --format=$format%x00 "$BASE..$head" | head -c 20000`;
     to: string,
     limit: number,
     next?: string | null,
+    dir = '',
   ) {
     const script = `${OWN_GIT}
 git read-tree "$BASE" && git add -A -- . ':(exclude)attachments' >/dev/null || exit 1
@@ -457,7 +468,7 @@ git update-ref refs/heads/out "$made" && git bundle create -q - refs/heads/out "
       User: 'agent',
       Entrypoint: ['sh', '-c', script],
       Env: [
-        ...measured(base, branch, next),
+        ...measured(base, branch, next, dir),
         `MESSAGE=${commit.message}`,
         ...['AUTHOR', 'COMMITTER'].flatMap((who) => [
           `GIT_${who}_NAME=${commit.name}`,
@@ -520,6 +531,7 @@ git update-ref refs/heads/out "$made" && git bundle create -q - refs/heads/out "
     branch: string,
     limit: number,
     next?: string | null,
+    dir = '',
   ) {
     const script = `${OWN_GIT}
 git read-tree "$BASE" && git add -N -- . ':(exclude)attachments' >/dev/null || exit 1
@@ -531,7 +543,7 @@ case "$(cat /tmp/status)" in 0|141) exit 0 ;; *) exit 1 ;; esac`;
       Labels: labels,
       User: 'agent',
       Entrypoint: ['sh', '-c', script],
-      Env: measured(base, branch, next),
+      Env: measured(base, branch, next, dir),
       HostConfig: {
         ...LOCKED,
         Binds: [`${workspace}:/workspace:ro`],

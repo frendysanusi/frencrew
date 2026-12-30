@@ -285,15 +285,22 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [made, setMade] = useState('');
+  // In a project that is a folder of repos: the repos that got the branch.
+  const [dirs, setDirs] = useState<string[]>([]);
   const create = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     try {
-      const done = await api<{ branch: string }>('POST', `/api/threads/${props.threadId}/bring`, {
-        branch,
-        message,
-      });
+      const done = await api<{ branch: string; dirs?: string[] }>(
+        'POST',
+        `/api/threads/${props.threadId}/bring`,
+        {
+          branch,
+          message,
+        },
+      );
       setMade(done.branch);
+      setDirs(done.dirs ?? []);
       setError('');
     } catch (e) {
       setError((e as Error).message);
@@ -304,8 +311,9 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
   const body = made ? (
     <div className="flex flex-col gap-3 text-sm">
       <p>
-        Branch <code className="rounded bg-muted px-1 font-mono text-xs">{made}</code> is in your repo, with
-        these changes as one commit. Nothing else there was touched.
+        Branch <code className="rounded bg-muted px-1 font-mono text-xs">{made}</code> is in{' '}
+        {dirs.length ? `the repos that changed (${dirs.join(', ')})` : 'your repo'}, with these changes as one
+        commit{dirs.length > 1 ? ' in each' : ''}. Nothing else there was touched.
       </p>
       <p className="text-muted-foreground">
         To use it:{' '}

@@ -56,6 +56,7 @@ describe('first start', () => {
       'skill_folders',
       'skill_projects',
       'skills',
+      'thread_repos',
       'threads',
     ]);
   });

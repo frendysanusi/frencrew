@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { Hono } from 'hono';
 import type {
@@ -33,7 +33,7 @@ import type { Sandboxes } from './sandbox.ts';
 import * as schema from './schema.ts';
 import { type Change, cap, finish, newTurn, readQuestions, type Turn, translate } from './translate.ts';
 
-const { threads, events } = schema;
+const { threads, threadRepos, events } = schema;
 // What differs between the two CLIs: the adapter that speaks ACP for it, what it calls its
 // reasoning level, and what it must be told a client can do.
 const HARNESS = {
@@ -113,7 +113,7 @@ type Deps = {
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
   codexSignedIn?: () => Promise<boolean>;
-  projects?: Pick<Projects, 'source' | 'identity' | 'bring' | 'suggest' | 'tip' | 'since'>;
+  projects?: Pick<Projects, 'repos' | 'source' | 'identity' | 'free' | 'bring' | 'suggest' | 'tip' | 'since'>;
   // Where uploaded files wait. Without it, nothing can be attached.
   uploads?: string;
   // The user's own skills a conversation gets: those for everywhere and those for its project.
@@ -201,6 +201,16 @@ export function createThreads({
     if (!row) throw new ThreadError(404, 'No such thread.');
     return row;
   }
+
+  // The repos in a project thread's workspace.
+  const reposOf = (id: string) =>
+    db.select().from(threadRepos).where(eq(threadRepos.threadId, id)).orderBy(threadRepos.dir).all();
+  const setRepo = (id: string, dir: string, values: Partial<typeof threadRepos.$inferInsert>) =>
+    db
+      .update(threadRepos)
+      .set(values)
+      .where(and(eq(threadRepos.threadId, id), eq(threadRepos.dir, dir)))
+      .run();
 
   const toThread = (row: Row): Thread => ({
     id: row.id,
@@ -428,35 +438,44 @@ export function createThreads({
   // told about it. Never a reason for the turn to fail.
   async function refresh(id: string) {
     const row = find(id);
-    if (!projects || !row?.projectId || !row.branch) return;
-    const { projectId, branch } = row;
-    const have = row.syncedCommit ?? row.baseCommit;
-    try {
-      const tip = have && (await projects.tip(projectId, branch));
-      if (!have || !tip || tip === have) return;
-      const { container, work } = names(id);
-      const bundle = await projects.since(projectId, branch, have);
-      const state = await sb.sync(`${container}-sync`, work, bundle, { branch, prev: have });
-      if (gone(id)) return;
-      // Where the changes are measured from follows the work: to the new commit when the workspace
-      // moved along with it, and to the last one given when the agent had built on that.
-      const baseCommit = state === 'forwarded' ? tip : state === 'adopted' ? have : row.baseCommit;
-      db.update(threads).set({ syncedCommit: tip, baseCommit }).where(eq(threads.id, id)).run();
-      const short = tip.slice(0, 7);
-      add(id, {
-        id: randomUUID(),
-        kind: 'notice',
-        text:
+    if (!projects || !row?.projectId) return;
+    const { projectId } = row;
+    const told: string[] = [];
+    for (const repo of reposOf(id)) {
+      const { branch, dir } = repo;
+      const have = repo.syncedCommit ?? repo.baseCommit;
+      try {
+        const tip = have && (await projects.tip(projectId, branch, dir));
+        if (!have || !tip || tip === have) continue;
+        const { container, work } = names(id);
+        const bundle = await projects.since(projectId, branch, have, dir);
+        const state = await sb.sync(`${container}-sync`, work, bundle, { branch, prev: have, dir });
+        if (gone(id)) return;
+        // Where the changes are measured from follows the work: to the new commit when the workspace
+        // moved along with it, and to the last one given when the agent had built on that.
+        const baseCommit = state === 'forwarded' ? tip : state === 'adopted' ? have : repo.baseCommit;
+        setRepo(id, dir, { syncedCommit: tip, baseCommit });
+        const short = tip.slice(0, 7);
+        const where = dir ? `${dir} (${branch})` : branch;
+        const folder = dir ? ` of the repo in ${dir}/` : '';
+        add(id, {
+          id: randomUUID(),
+          kind: 'notice',
+          text:
+            state === 'forwarded'
+              ? `${where} moved in your repo. The sandbox's copy is now at ${short}.`
+              : `${where} moved in your repo to ${short}. The sandbox has it as origin/${branch}; the work here is not rebased yet.`,
+        });
+        told.push(
           state === 'forwarded'
-            ? `${branch} moved in your repo. The sandbox's copy is now at ${short}.`
-            : `${branch} moved in your repo to ${short}. The sandbox has it as origin/${branch}; the work here is not rebased yet.`,
-      });
-      return state === 'forwarded'
-        ? `(frencrew: the branch ${branch} got new commits in the user's repo. Nothing had changed in this workspace, so it was moved along to them and is now at ${short}. Files may differ from what you read before.)`
-        : `(frencrew: the branch ${branch} got new commits in the user's repo. origin/${branch} in this workspace now points at them, ${short}. The work here was left as it is: merge or rebase only if the user asks.)`;
-    } catch (error) {
-      console.error(`thread ${id}: updating the copy of the repo failed: ${(error as Error).message}`);
+            ? `(frencrew: the branch ${branch}${folder} got new commits in the user's repo. Nothing had changed in that repo here, so it was moved along to them and is now at ${short}. Files may differ from what you read before.)`
+            : `(frencrew: the branch ${branch}${folder} got new commits in the user's repo. origin/${branch} ${dir ? 'there' : 'in this workspace'} now points at them, ${short}. The work here was left as it is: merge or rebase only if the user asks.)`,
+        );
+      } catch (error) {
+        console.error(`thread ${id}: updating the copy of the repo failed: ${(error as Error).message}`);
+      }
     }
+    return told.join('\n');
   }
 
   // A fresh sandbox for the thread, with nothing running in it yet.
@@ -469,19 +488,26 @@ export function createThreads({
     await sb.remove(container);
     const login = await syncLogin(home, row.harness);
     alive();
-    // A project thread's first sandbox starts from a clone of its branch. Later ones keep the workspace.
-    if (projects && row.projectId && row.branch && !row.sessionId) {
-      const { bundle, ...repo } = await projects.source(row.projectId, row.branch);
+    // A project thread's first sandbox starts from a clone of each of its repos, at the branch
+    // picked for it. Later ones keep the workspace.
+    const { projectId } = row;
+    for (const { dir, branch, baseCommit } of projects && projectId && !row.sessionId
+      ? reposOf(row.id)
+      : []) {
+      const { bundle, ...repo } = await (projects as NonNullable<typeof projects>).source(
+        projectId as string,
+        branch,
+        dir,
+      );
       const commit = await sb.seed(container, work, bundle, {
-        branch: row.branch,
+        branch,
         work: `fc/${row.id.slice(0, 8)}`,
+        dir,
         ...repo,
       });
       alive();
       // What the thread's changes are measured from, noted once, here where the agent cannot reach it.
-      if (commit && !row.baseCommit) {
-        db.update(threads).set({ baseCommit: commit }).where(eq(threads.id, row.id)).run();
-      }
+      if (commit && !baseCommit) setRepo(row.id, dir, { baseCommit: commit });
     }
     await sb.create(
       container,
@@ -864,6 +890,8 @@ export function createThreads({
     network?: unknown;
     projectId?: unknown;
     branch?: unknown;
+    // In a project that is a folder of repos: the branch for a repo, by its place in the folder.
+    branches?: unknown;
     harness?: unknown;
     // Set by an automation for its runs.
     automationId?: string;
@@ -882,14 +910,36 @@ export function createThreads({
       throw new ThreadError(400, 'Pick a reasoning level.');
     }
     const { projectId = null, branch = null } = input;
+    // The branch each of the project's repos is cloned at.
+    const cloned: { dir: string; branch: string }[] = [];
     if (projectId !== null) {
-      if (typeof projectId !== 'string' || typeof branch !== 'string' || !projects) {
+      if (typeof projectId !== 'string' || !projects) {
         throw new ThreadError(400, 'Pick a project and a branch.');
       }
-      // Checks both, long before a sandbox would find out.
-      await projects.source(projectId, branch).catch((error) => {
+      const picked = input.branches ?? {};
+      if (typeof picked !== 'object' || Array.isArray(picked)) {
+        throw new ThreadError(400, 'Pick a branch for each repo.');
+      }
+      try {
+        const found = await projects.repos(projectId);
+        const one = found.length === 1 && found[0]?.dir === '';
+        if (one && typeof branch !== 'string') throw new ThreadError(400, 'Pick a project and a branch.');
+        for (const repo of found) {
+          // In a folder of repos, one that has no commit yet is left out. Without a pick, a repo
+          // starts from `branch` where it has one, and from what it has checked out otherwise.
+          const all = typeof branch === 'string' && (one || repo.branches.includes(branch)) ? branch : null;
+          const from =
+            (picked as Record<string, unknown>)[repo.dir] ?? all ?? repo.current ?? repo.branches[0];
+          if (from === undefined) continue;
+          if (typeof from !== 'string') throw new ThreadError(400, 'Pick a branch for each repo.');
+          // Checks it, long before a sandbox would find out.
+          await projects.source(projectId, from, repo.dir);
+          cloned.push({ dir: repo.dir, branch: from });
+        }
+      } catch (error) {
         throw error instanceof ProjectError ? new ThreadError(error.status, error.message) : error;
-      });
+      }
+      if (!cloned.length) throw new ThreadError(400, 'No repo of this project has a commit yet.');
     }
     if (!(await signedIn(harness))) throw new ThreadError(409, signInFirst(harness));
     const files = attachments(input.attachments);
@@ -899,7 +949,8 @@ export function createThreads({
         id: randomUUID(),
         space: projectId === null ? 'assistant' : 'projects',
         projectId: projectId as string | null,
-        branch: projectId === null ? null : (branch as string),
+        // Shown with the conversation: the one branch, when there is one repo.
+        branch: cloned.length === 1 && cloned[0]?.dir === '' ? cloned[0].branch : null,
         automationId: input.automationId,
         title: input.title ?? text.trim().split('\n', 1)[0]?.slice(0, 60) ?? 'New thread',
         model,
@@ -912,6 +963,11 @@ export function createThreads({
       })
       .returning()
       .get();
+    if (cloned.length) {
+      db.insert(threadRepos)
+        .values(cloned.map((repo) => ({ threadId: row.id, ...repo })))
+        .run();
+    }
     broadcast({ type: 'thread', thread: toThread(row) });
     run(row.id, text, files);
     return toThread(need(row.id));
@@ -927,37 +983,66 @@ export function createThreads({
 
   const reads = new Map<string, Set<Promise<unknown>>>();
 
-  // What a project thread changed since its clone was made.
-  async function diff(id: string): Promise<Diff> {
-    const row = need(id);
-    if (deleted.has(id)) throw new ThreadError(404, 'This conversation was deleted.');
-    if (!row.projectId || !row.branch) throw new ThreadError(404, 'This conversation has no repo.');
-    const reading = sb.diff(names(id).work, row.baseCommit, row.branch, MAX_DIFF, row.syncedCommit);
-    // A read holds the workspace, so Delete waits for it.
+  // A read holds the workspace, so Delete waits for it.
+  function reading<T>(id: string, read: Promise<T>) {
     const mine = reads.get(id) ?? new Set();
-    reads.set(id, mine.add(reading));
-    const found = await reading.finally(() => mine.delete(reading));
-    if (found.status === 3) throw new ThreadError(409, 'The repo has not been copied into the sandbox yet.');
-    if (found.status === 4) {
-      throw new ThreadError(409, 'The commit this conversation started from is no longer in its sandbox.');
+    reads.set(id, mine.add(read));
+    return read.finally(() => mine.delete(read));
+  }
+
+  // The repos of a project thread, or a refusal for a thread that has none.
+  function repoRows(id: string) {
+    const row = need(id);
+    const repos = row.projectId ? reposOf(id) : [];
+    if (!repos.length) throw new ThreadError(404, 'This conversation has no repo.');
+    if (deleted.has(id)) throw new ThreadError(404, 'This conversation was deleted.');
+    return { row, repos, projectId: row.projectId as string };
+  }
+
+  const NOT_COPIED = 'The repo has not been copied into the sandbox yet.';
+  const NO_START = 'The commit this conversation started from is no longer in its sandbox.';
+
+  // What a project thread changed since its clones were made, in every repo of its workspace.
+  // A file's path is its place in the workspace.
+  async function diff(id: string): Promise<Diff> {
+    const { repos } = repoRows(id);
+    const found = await Promise.all(
+      repos.map(async ({ dir, branch, baseCommit, syncedCommit }) => ({
+        dir,
+        ...(await reading(id, sb.diff(names(id).work, baseCommit, branch, MAX_DIFF, syncedCommit, dir))),
+      })),
+    );
+    const all: Diff = { files: [], truncated: false };
+    for (const { dir, status, output, truncated, error } of found) {
+      if (status === 3) throw new ThreadError(409, NOT_COPIED);
+      if (status === 4) throw new ThreadError(409, NO_START);
+      if (status !== 0) throw new Error(`reading the changes failed: ${error}`);
+      const read = parseDiff(output, truncated);
+      const at = (path: string) => (dir ? `${dir}/${path}` : path);
+      all.files.push(
+        ...read.files.map((f) => ({ ...f, path: at(f.path), ...(f.from && { from: at(f.from) }) })),
+      );
+      all.truncated ||= read.truncated;
     }
-    if (found.status !== 0) throw new Error(`reading the changes failed: ${found.error}`);
-    return parseDiff(found.output, found.truncated);
+    return all;
   }
 
   // A branch name and a commit message to start from when bringing the thread's work to the repo:
   // what the agent wrote on its own commits, under the thread's title when there are several.
   async function bringDraft(id: string) {
-    const row = need(id);
-    if (!projects || !row.projectId || !row.branch)
-      throw new ThreadError(404, 'This conversation has no repo.');
-    if (deleted.has(id)) throw new ThreadError(404, 'This conversation was deleted.');
-    const reading = sb.commits(names(id).work, row.baseCommit, row.branch, row.syncedCommit);
-    const mine = reads.get(id) ?? new Set();
-    reads.set(id, mine.add(reading));
+    const { row, repos, projectId } = repoRows(id);
+    if (!projects) throw new ThreadError(404, 'This conversation has no repo.');
     const [made, branch] = await Promise.all([
-      reading.finally(() => mine.delete(reading)),
-      projects.suggest(row.projectId, row.title),
+      Promise.all(
+        repos.map((r) =>
+          reading(id, sb.commits(names(id).work, r.baseCommit, r.branch, r.syncedCommit, r.dir)),
+        ),
+      ).then((lists) => lists.flat()),
+      projects.suggest(
+        projectId,
+        row.title,
+        repos.map((r) => r.dir),
+      ),
     ]);
     const subjects = made.map((message) => `- ${message.split('\n')[0]}`);
     const message =
@@ -968,12 +1053,12 @@ export function createThreads({
     return { branch, message: message.slice(0, MAX_COMMIT_MESSAGE).trim() };
   }
 
-  // Adds a branch to the project's repo holding everything the thread changed, as one commit.
+  // Adds a branch to the project's repo holding everything the thread changed, as one commit. In a
+  // folder of repos, each repo that was changed gets the branch, under the same name.
   // It waits its turn like a message, so the work cannot change while it is being copied.
   async function bring(id: string, input: { branch?: unknown; message?: unknown }) {
-    const row = need(id);
-    const { projectId, branch } = row;
-    if (!projects || !projectId || !branch) throw new ThreadError(404, 'This conversation has no repo.');
+    const { row, repos, projectId } = repoRows(id);
+    if (!projects) throw new ThreadError(404, 'This conversation has no repo.');
     if (terminals.has(id)) throw new ThreadError(409, 'Close the terminal first.');
     if (busy(id)) throw new ThreadError(409, `Wait until ${HARNESS[row.harness].name} has finished.`);
     const message = typeof input.message === 'string' ? input.message.replaceAll('\0', '').trim() : '';
@@ -981,44 +1066,54 @@ export function createThreads({
     if (message.length > MAX_COMMIT_MESSAGE) {
       throw new ThreadError(400, `Keep the commit message under ${MAX_COMMIT_MESSAGE} characters.`);
     }
-    let done: { branch: string; commit: string } | undefined;
+    const done: { dir: string; branch: string; commit: string }[] = [];
     let failure: unknown;
     await enqueue(id, async () => {
       const folder = await mkdtemp(join(tmpdir(), 'frencrew-bring-'));
       try {
         if (deleted.has(id)) throw new ThreadError(404, 'This conversation was deleted.');
-        const bundle = join(folder, 'bundle');
-        const who = await projects.identity(projectId);
-        const packed = await sb.pack(
-          names(id).work,
-          row.baseCommit,
-          branch,
-          { ...who, message },
-          bundle,
-          MAX_BRING,
-          row.syncedCommit,
-        );
-        if (packed.status === 6) throw new ThreadError(409, 'There are no changes to bring.');
-        if (packed.status === 3)
-          throw new ThreadError(409, 'The repo has not been copied into the sandbox yet.');
-        if (packed.status === 4) {
-          throw new ThreadError(
-            409,
-            'The commit this conversation started from is no longer in its sandbox.',
+        // Everything is packed and every name checked before any repo is given a branch.
+        const packed: { repo: (typeof repos)[number]; bundle: string }[] = [];
+        for (const [index, repo] of repos.entries()) {
+          const bundle = join(folder, `bundle-${index}`);
+          const who = await projects.identity(projectId, repo.dir);
+          const made = await sb.pack(
+            names(id).work,
+            repo.baseCommit,
+            repo.branch,
+            { ...who, message },
+            bundle,
+            MAX_BRING,
+            repo.syncedCommit,
+            repo.dir,
           );
+          if (made.status === 6) continue;
+          if (made.status === 3) throw new ThreadError(409, NOT_COPIED);
+          if (made.status === 4) throw new ThreadError(409, NO_START);
+          if (made.big) throw new ThreadError(413, 'The changes are too large to bring.');
+          if (made.status !== 0) throw new Error(`packing the changes failed: ${made.error}`);
+          await projects.free(projectId, input.branch, repo.dir);
+          packed.push({ repo, bundle });
         }
-        if (packed.big) throw new ThreadError(413, 'The changes are too large to bring.');
-        if (packed.status !== 0) throw new Error(`packing the changes failed: ${packed.error}`);
-        const bases = [row.baseCommit, row.syncedCommit].filter((commit) => commit !== null);
-        done = await projects.bring(projectId, input.branch, bundle, bases);
+        if (!packed.length) throw new ThreadError(409, 'There are no changes to bring.');
+        for (const { repo, bundle } of packed) {
+          const bases = [repo.baseCommit, repo.syncedCommit].filter((commit) => commit !== null);
+          done.push({
+            dir: repo.dir,
+            ...(await projects.bring(projectId, input.branch, bundle, bases, repo.dir)),
+          });
+        }
       } catch (error) {
         failure = error instanceof ProjectError ? new ThreadError(error.status, error.message) : error;
       } finally {
         await rm(folder, { recursive: true, force: true });
       }
     });
-    if (!done) throw failure ?? new Error('the branch was not created');
-    return done;
+    const [first] = done;
+    if (!first || failure) throw failure ?? new Error('the branch was not created');
+    // `dirs`: the repos that got the branch, in a folder of several.
+    const dirs = done.map((d) => d.dir).filter(Boolean);
+    return { branch: first.branch, commit: first.commit, ...(dirs.length > 0 && { dirs }) };
   }
 
   // Hands the thread's session to the real terminal UI, in a fresh sandbox, until it is closed.

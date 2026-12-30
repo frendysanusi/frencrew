@@ -413,6 +413,91 @@ describe('repo seeding', () => {
     expect(await inside('ls HOOK_RAN 2>/dev/null | wc -l', ':ro')).toBe('0');
   }, 180_000);
 
+  it('clones several repos into one workspace, each at its place, and reads each on its own', async () => {
+    const make = (file: string) => {
+      const repo = mkdtempSync(join(tmpdir(), 'frencrew-repo-'));
+      const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.email', 'host@example.com');
+      git('config', 'user.name', 'Host');
+      const commit = (text: string) => {
+        writeFileSync(join(repo, file), text);
+        git('add', file);
+        git('commit', '-q', '-m', text.trim());
+        return git('rev-parse', 'main').trim();
+      };
+      const since = (have?: string) => () =>
+        spawn(
+          'git',
+          ['-C', repo, 'bundle', 'create', '-', 'refs/heads/main', ...(have ? [`^${have}`] : [])],
+          {
+            stdio: ['ignore', 'pipe', 'ignore'],
+          },
+        ).stdout;
+      return { git, commit, since, base: commit('one\n') };
+    };
+    const api = make('api.txt');
+    const web = make('web.txt');
+    const volume = `${PREFIX}-work10`;
+    const inside = (script: string, mode = '') =>
+      run(['sh', '-c', `cd /workspace && ${script}`], {
+        Binds: [`${volume}:/workspace${mode}`],
+        NetworkMode: 'none',
+      });
+    const how = {
+      branch: 'main',
+      work: 'fc/abc123',
+      name: 'Dev One',
+      email: 'dev@example.com',
+      format: 'sha1',
+    };
+    expect(await sb.seed(`${PREFIX}-seed`, volume, api.since(), { ...how, dir: 'api' })).toBe(api.base);
+    expect(await sb.seed(`${PREFIX}-seed`, volume, web.since(), { ...how, dir: 'web/app' })).toBe(web.base);
+    expect(
+      (
+        await inside(
+          'ls -A | tr "\\n" " "; echo; cat api/api.txt web/app/web.txt; git -C web/app branch --show-current',
+          ':ro',
+        )
+      ).split(/\r?\n/),
+    ).toEqual(['api web ', 'one', 'one', 'fc/abc123']);
+
+    // The agent changes one file in each, and a file that is in neither.
+    await inside('echo two > api/api.txt && echo new > web/app/new.txt && echo loose > notes.txt');
+    const paths = async (dir: string, base: string) =>
+      parseDiff((await sb.diff(volume, base, 'main', 100_000, null, dir)).output).files.map((f) => f.path);
+    expect(await paths('api', api.base)).toEqual(['api.txt']);
+    expect(await paths('web/app', web.base)).toEqual(['new.txt']);
+    expect(await sb.commits(volume, api.base, 'main', null, 'api')).toEqual([]);
+
+    // Each repo's changes are packed on that repo's own commit.
+    const out = join(mkdtempSync(join(tmpdir(), 'frencrew-out-')), 'web.bundle');
+    const who = { name: 'Dev One', email: 'dev@example.com', message: 'Add new' };
+    expect(await sb.pack(volume, web.base, 'main', who, out, 10 ** 6, null, 'web/app')).toMatchObject({
+      status: 0,
+    });
+    const [made] = web.git('bundle', 'list-heads', out).trim().split(' ');
+    web.git('fetch', '-q', '--no-write-fetch-head', out, 'refs/heads/out');
+    expect(web.git('rev-list', '--parents', '-n', '1', made as string).trim()).toBe(`${made} ${web.base}`);
+    expect(web.git('show', '--format=', '--name-only', made as string).trim()).toBe('new.txt');
+
+    // New commits of one repo reach that repo only.
+    const next = api.commit('host\n');
+    api.git('reset', '-q', '--hard', next);
+    expect(
+      await sb.sync(`${PREFIX}-sync`, volume, api.since(api.base), {
+        branch: 'main',
+        prev: api.base,
+        dir: 'api',
+      }),
+    ).toBe('adopted');
+    expect(
+      (await inside('git -C api rev-parse origin/main; git -C web/app rev-parse origin/main', ':ro')).split(
+        /\r?\n/,
+      ),
+    ).toEqual([next, web.base]);
+  }, 180_000);
+
   it("reads a workspace's changes without trusting its repo", async () => {
     const repo = mkdtempSync(join(tmpdir(), 'frencrew-repo-'));
     const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });

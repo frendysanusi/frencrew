@@ -24,8 +24,9 @@ import {
 } from 'react';
 import { Badge } from '@/components/ui/badge.tsx';
 import { Button } from '@/components/ui/button.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.tsx';
-import type { Branches, Cli, Project, Thread, ThreadOptions } from '../shared/types.ts';
+import type { Cli, Project, ProjectRepo, Thread, ThreadOptions } from '../shared/types.ts';
 import { ApiError, api, upload, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { DiffPanel } from './diff.tsx';
@@ -204,8 +205,9 @@ export const threadLink = (thread: Pick<Thread, 'id' | 'projectId'>) =>
 // `home`: on the start page, which has a heading of its own around it.
 export function NewThread({ project, home }: { project?: Project; home?: boolean }) {
   const navigate = useNavigate();
-  const [branches, setBranches] = useState<Branches | null>(null);
-  const [branch, setBranch] = useState('');
+  // The project's repos, and the branch picked for each by its place in the project's folder.
+  const [repos, setRepos] = useState<ProjectRepo[] | null>(null);
+  const [branches, setBranches] = useState<Record<string, string>>({});
   const { options, error, signedOut, reload: loadOptions } = useThreadOptions();
   const [signingIn, setSigningIn] = useState<Cli | null>(null);
   const [branchError, setBranchError] = useState('');
@@ -215,15 +217,25 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
   const projectId = project?.id;
   useEffect(() => {
     if (!projectId) return;
-    api<Branches>('GET', `/api/projects/${projectId}/branches`).then(
+    api<ProjectRepo[]>('GET', `/api/projects/${projectId}/repos`).then(
       (found) => {
-        setBranches(found);
-        setBranch(found.current ?? found.branches[0] ?? '');
+        setRepos(found);
+        setBranches(
+          Object.fromEntries(
+            found.flatMap((repo) => {
+              const start = repo.current ?? repo.branches[0];
+              return start ? [[repo.dir, start]] : [];
+            }),
+          ),
+        );
       },
       (e: Error) => setBranchError(e.message),
     );
   }, [projectId]);
-  const empty = branches?.branches.length === 0;
+  // A project is one repo, or a folder of them.
+  const one = repos?.length === 1 && repos[0]?.dir === '' ? repos[0] : undefined;
+  const cloned = (repos ?? []).filter((repo) => branches[repo.dir]);
+  const empty = repos !== null && cloned.length === 0;
 
   const { harness, model, effort } = settle(options, picked);
   const who = WHO[harness];
@@ -238,7 +250,7 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
       approvals: picked.approvals,
       files: picked.files,
       network: picked.network,
-      ...(project && { projectId: project.id, branch }),
+      ...(project && { projectId: project.id, ...(one ? { branch: branches[''] } : { branches }) }),
     });
     await navigate(threadLink(thread));
   };
@@ -254,14 +266,18 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
       {!home && <h1 className="text-lg font-semibold">{project ? project.name : 'New conversation'}</h1>}
       {project && (
         <p className="text-sm text-muted-foreground">
-          {who} works on a copy of the branch you pick, at its last commit. Files you have not committed are
-          not copied. Commits you make later reach the copy with your next message.
+          {one || !repos
+            ? `${who} works on a copy of the branch you pick, at its last commit.`
+            : `${who} works on a copy of the ${cloned.length} git repos in this folder, each at the last commit of its branch. Files outside a repo are not copied.`}{' '}
+          Files you have not committed are not copied. Commits you make later reach the copy with your next
+          message.
         </p>
       )}
       {branchError && <p className="text-sm text-destructive">{branchError}</p>}
       {empty && (
         <p className="text-sm text-destructive">
-          This repo has no branch with a commit yet. Commit something first.
+          {one ? 'This repo has no' : 'No repo in this folder has a'} branch with a commit yet. Commit
+          something first.
         </p>
       )}
       {error && (
@@ -286,30 +302,60 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
       <Composer
         placeholder={project ? `What should ${who} do in this repo?` : `Ask ${who} anything`}
         autoFocus
-        disabled={!options || (!!project && !branch)}
+        disabled={!options || (!!project && cloned.length === 0)}
         onSend={start}
       >
         {options ? (
           <>
-            {project && branches && !empty && (
-              <Select value={branch} onValueChange={setBranch}>
-                <SelectTrigger
-                  size="sm"
-                  aria-label="Branch"
-                  title="The branch the work starts from. It goes on a new branch inside the sandbox."
-                  className="max-w-48 cursor-pointer"
+            {project && one && !empty && (
+              <BranchPicker
+                repo={one}
+                value={branches[''] ?? ''}
+                onChange={(to) => setBranches({ '': to })}
+              />
+            )}
+            {project && repos && !one && !empty && (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="Repos"
+                    title="The git repos in this folder, and the branch each starts from."
+                    className="cursor-pointer font-normal"
+                  >
+                    <GitBranch aria-hidden />
+                    {cloned.length === 1 ? '1 repo' : `${cloned.length} repos`}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent
+                  align="start"
+                  collisionPadding={12}
+                  className="flex max-h-(--radix-popover-content-available-height) w-96 max-w-[calc(100vw-1.5rem)] flex-col gap-2 overflow-y-auto"
                 >
-                  <GitBranch aria-hidden />
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {branches.branches.map((name) => (
-                    <SelectItem key={name} value={name}>
-                      {name}
-                    </SelectItem>
+                  <p className="text-xs text-muted-foreground">
+                    Each repo is copied at its place in the folder, on the branch picked here. The work goes
+                    on a new branch inside the sandbox.
+                  </p>
+                  {repos.map((repo) => (
+                    <div key={repo.dir} className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs" title={repo.dir}>
+                        {repo.dir}
+                      </span>
+                      {repo.branches.length > 0 ? (
+                        <BranchPicker
+                          repo={repo}
+                          value={branches[repo.dir] ?? ''}
+                          onChange={(to) => setBranches({ ...branches, [repo.dir]: to })}
+                        />
+                      ) : (
+                        <span className="text-xs text-muted-foreground">no commit yet, left out</span>
+                      )}
+                    </div>
                   ))}
-                </SelectContent>
-              </Select>
+                </PopoverContent>
+              </Popover>
             )}
             <SettingsPickers options={options} value={picked} onChange={setPicked} />
           </>
@@ -341,6 +387,30 @@ export function NewThread({ project, home }: { project?: Project; home?: boolean
         </p>
       )}
     </div>
+  );
+}
+
+// The branch a repo's copy starts from.
+function BranchPicker(props: { repo: ProjectRepo; value: string; onChange: (branch: string) => void }) {
+  return (
+    <Select value={props.value} onValueChange={props.onChange}>
+      <SelectTrigger
+        size="sm"
+        aria-label={props.repo.dir ? `Branch of ${props.repo.dir}` : 'Branch'}
+        title="The branch the work starts from. It goes on a new branch inside the sandbox."
+        className="max-w-48 cursor-pointer"
+      >
+        <GitBranch aria-hidden />
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {props.repo.branches.map((name) => (
+          <SelectItem key={name} value={name}>
+            {name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -454,7 +524,8 @@ export function ThreadPage() {
                     {STATUS[thread.status]}
                   </Badge>
                   {[
-                    thread.projectId && `${project?.name ?? 'project'} · ${thread.branch}`,
+                    thread.projectId &&
+                      [project?.name ?? 'project', thread.branch].filter(Boolean).join(' · '),
                     `${WHO[thread.harness]} · ${thread.model}`,
                     thread.effort && `${thread.effort} reasoning`,
                     ACCESS[thread.approvals],
