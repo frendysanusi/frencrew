@@ -13,8 +13,8 @@ const PARTS: [keyof Versions, string][] = [
 ];
 const same = (a: Versions, b: Versions) => PARTS.every(([part]) => a[part] === b[part]);
 
-// The CLIs inside the sandbox image: what is installed, and a way to update them or go back to
-// the versions frencrew ships with.
+// The CLIs inside the sandbox image: what is installed, and a way to update them or undo the
+// last update.
 export function SandboxSection() {
   const [now, setNow] = useState<SandboxVersions | null>(null);
   const [latest, setLatest] = useState<Versions | null>(null);
@@ -42,18 +42,18 @@ export function SandboxSection() {
     }
     setChecking(false);
   };
-  const build = async (how: 'update' | 'reset') => {
+  const build = async (how: 'update' | 'rollback') => {
     const sure = await confirmAction(
       how === 'update'
         ? {
             title: 'Update sandbox?',
-            text: "This takes a few minutes. Running conversations aren't interrupted. You can reset to the default versions at any time.",
+            text: "This takes a few minutes. Running conversations aren't interrupted. You can roll back afterwards.",
             action: 'Update',
           }
         : {
-            title: 'Reset to default versions?',
+            title: 'Roll back to the previous version?',
             text: "This takes a few minutes. Running conversations aren't interrupted.",
-            action: 'Reset',
+            action: 'Roll back',
           },
     );
     if (!sure) return;
@@ -114,9 +114,9 @@ export function SandboxSection() {
             {checking ? 'Checking…' : 'Check for updates'}
           </button>
         )}
-        {now && !same(now.installed, now.tested) && (
-          <button type="button" className={secondary} disabled={building} onClick={() => build('reset')}>
-            Reset to default
+        {now?.previous && (
+          <button type="button" className={secondary} disabled={building} onClick={() => build('rollback')}>
+            Roll back
           </button>
         )}
       </div>

@@ -40,6 +40,8 @@ const LOGIN_FILES = [
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 const PARTS = ['CLAUDE_CODE', 'CLAUDE_ACP', 'CODEX', 'CODEX_ACP'] as const;
+// How many updates can be rolled back.
+const MAX_HISTORY = 20;
 
 // Versions as given, if each is a plain version number: they end up in a command of the image's build.
 export function readVersions(given: unknown): Versions | null {
@@ -72,21 +74,27 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
     if (JSON.stringify(chosen) !== JSON.stringify(tested)) hash.update(JSON.stringify(chosen));
     return `${IMAGE_REPO}:${hash.digest('hex').slice(0, 12)}`;
   };
-  const saved = () => {
+  // What was chosen over the Dockerfile's versions, and what was installed before each update,
+  // oldest first: a rollback goes back one update at a time.
+  const saved = (): { installed: Versions | null; history: Versions[] } => {
     try {
-      return versionsFile ? readVersions(JSON.parse(readFileSync(versionsFile, 'utf8'))) : null;
+      const kept = JSON.parse(readFileSync(versionsFile as string, 'utf8'));
+      const history = Array.isArray(kept.history) ? kept.history.map(readVersions) : [];
+      return { installed: readVersions(kept.installed), history: history.filter((v: unknown) => v !== null) };
     } catch {
-      return null;
+      return { installed: null, history: [] };
     }
   };
-  let installed = saved() ?? tested;
+  const kept = saved();
+  let installed = kept.installed ?? tested;
+  let history = kept.history;
   let image = tagOf(installed);
   let building: Promise<string> | undefined;
   let imageState: 'missing' | 'building' | 'ready' | 'failed' = 'missing';
 
   // Builds the image with other versions and uses it from then on: for new sandboxes, as the ones
   // that run keep theirs. If it does not build, the image there was stays in use.
-  async function setVersions(chosen: Versions) {
+  async function setVersions(chosen: Versions, earlier: Versions[]) {
     const before = { installed, image };
     installed = chosen;
     image = tagOf(chosen);
@@ -99,10 +107,24 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
       await ensureImage().catch(() => {});
       throw error;
     }
+    history = earlier;
     if (!versionsFile) return;
-    if (JSON.stringify(chosen) === JSON.stringify(tested)) rmSync(versionsFile, { force: true });
-    else writeFileSync(versionsFile, JSON.stringify(chosen), { mode: 0o600 });
+    if (!history.length && JSON.stringify(chosen) === JSON.stringify(tested)) {
+      rmSync(versionsFile, { force: true });
+    } else writeFileSync(versionsFile, JSON.stringify({ installed, history }), { mode: 0o600 });
   }
+
+  // Installs other versions, and remembers the ones there were.
+  const update = (chosen: Versions) =>
+    JSON.stringify(chosen) === JSON.stringify(installed)
+      ? Promise.resolve()
+      : setVersions(chosen, [...history, installed].slice(-MAX_HISTORY));
+
+  // Back to what was installed before the last update.
+  const rollback = () => {
+    const previous = history.at(-1);
+    return previous ? setVersions(previous, history.slice(0, -1)) : Promise.resolve();
+  };
 
   function ensureImage(): Promise<string> {
     if (!building) {
@@ -740,8 +762,9 @@ done`;
     get image() {
       return image;
     },
-    versions: () => ({ installed, tested }),
-    setVersions,
+    versions: () => ({ installed, previous: history.at(-1) ?? null }),
+    update,
+    rollback,
     network,
     offline,
     loginVolume,

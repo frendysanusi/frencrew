@@ -33,10 +33,10 @@ describe('sandbox updates', () => {
     expect(readVersions(null)).toBeNull();
   });
 
-  it('reads the tested versions from the Dockerfile', () => {
-    const { installed, tested } = createSandboxes('frencrew-test-none').versions();
-    expect(readVersions(tested)).toEqual(tested);
-    expect(installed).toEqual(tested);
+  it('reads the versions to install from the Dockerfile, with nothing to roll back to at first', () => {
+    const { installed, previous } = createSandboxes('frencrew-test-none').versions();
+    expect(readVersions(installed)).toEqual(installed);
+    expect(previous).toBeNull();
   });
 
   it('asks npm for the newest versions, with Codex as its adapter wants it', async () => {
@@ -51,17 +51,19 @@ describe('sandbox updates', () => {
     await expect(latestVersions(npm(odd))).rejects.toThrow('did not name a version');
   });
 
-  it('rebuilds with the tested versions on reset, one build at a time', async () => {
+  it('rolls back one update at a time, one build at a time', async () => {
+    // Two updates were made: the first is what a rollback goes to, then the versions before it.
+    const history: Versions[] = [TESTED, { ...TESTED, CLAUDE_CODE: '2.1.5' }];
     let installed: Versions = { ...TESTED, CLAUDE_CODE: '2.1.9' };
     let finish = () => {};
     let changed = 0;
     const sb = {
-      versions: () => ({ installed, tested: TESTED }),
+      versions: () => ({ installed, previous: history.at(-1) ?? null }),
       imageState: () => 'ready',
-      setVersions: (chosen: Versions) =>
+      rollback: () =>
         new Promise<void>((done) => {
           finish = () => {
-            installed = chosen;
+            installed = history.pop() as Versions;
             done();
           };
         }),
@@ -73,17 +75,27 @@ describe('sandbox updates', () => {
         method,
         headers: { host: HOST, cookie: `${COOKIE}=${TOKEN}` },
       });
-    expect(((await (await call('GET')).json()) as SandboxVersions).installed.CLAUDE_CODE).toBe('2.1.9');
+    const now = async () => (await (await call('GET')).json()) as SandboxVersions;
+    expect(await now()).toMatchObject({
+      installed: { CLAUDE_CODE: '2.1.9' },
+      previous: { CLAUDE_CODE: '2.1.5' },
+    });
 
-    const reset = await call('POST', '/reset');
-    expect(reset.status).toBe(200);
-    expect(((await reset.json()) as SandboxVersions).image).toBe('building');
-    expect((await call('POST', '/reset')).status).toBe(409);
+    const back = await call('POST', '/rollback');
+    expect(back.status).toBe(200);
+    expect(((await back.json()) as SandboxVersions).image).toBe('building');
+    expect((await call('POST', '/rollback')).status).toBe(409);
     finish();
     await new Promise((r) => setTimeout(r, 5));
     // The models are asked for again, as another CLI may offer others.
     expect(changed).toBe(1);
-    expect(((await (await call('GET')).json()) as SandboxVersions).installed).toEqual(TESTED);
-    expect((await call('POST', '/reset')).status).toBe(200);
+    expect(await now()).toMatchObject({ installed: { CLAUDE_CODE: '2.1.5' }, previous: TESTED });
+
+    // Again goes one further back, and then there is nothing earlier.
+    expect((await call('POST', '/rollback')).status).toBe(200);
+    finish();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(await now()).toEqual({ installed: TESTED, previous: null, image: 'ready' });
+    expect((await call('POST', '/rollback')).status).toBe(409);
   });
 });

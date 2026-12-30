@@ -20,10 +20,11 @@ export type SignInStatus = {
 // Dockerfile's build argument for each.
 export type Versions = { CLAUDE_CODE: string; CLAUDE_ACP: string; CODEX: string; CODEX_ACP: string };
 
-// `installed`: what the image is built with. `tested`: what frencrew was checked against.
+// `installed`: what the image is built with. `previous`: what it was built with before the last
+// update, if there was one.
 export type SandboxVersions = {
   installed: Versions;
-  tested: Versions;
+  previous: Versions | null;
   image: SignInStatus['image'];
 };
 

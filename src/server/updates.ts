@@ -31,16 +31,15 @@ export async function latestVersions(get: typeof fetch = fetch): Promise<Version
 
 // `changed`: called once another image is in use, as it may offer other models.
 export function updateRoutes(
-  sb: Pick<Sandboxes, 'versions' | 'setVersions' | 'imageState'>,
+  sb: Pick<Sandboxes, 'versions' | 'update' | 'rollback' | 'imageState'>,
   changed: () => void,
 ) {
   const now = (): SandboxVersions => ({ ...sb.versions(), image: sb.imageState() });
   let building: Promise<void> | undefined;
   // One build at a time. The answer does not wait for it: the page watches the image's state.
-  const build = (chosen: Versions) => {
+  const build = (work: () => Promise<void>) => {
     if (building) return false;
-    building = sb
-      .setVersions(chosen)
+    building = work()
       .then(changed, (error) => console.error(`sandbox: the update did not build: ${error.message}`))
       .finally(() => {
         building = undefined;
@@ -68,11 +67,13 @@ export function updateRoutes(
         } catch {
           return c.json({ error: "Couldn't check for updates. Check your connection." }, 502);
         }
-        const started = build(newest);
+        const started = build(() => sb.update(newest));
         return c.json(answer(started), started ? 200 : 409);
       })
-      .post('/reset', (c) => {
-        const started = build(sb.versions().tested);
+      // Undoes the last update. Again undoes the one before it.
+      .post('/rollback', (c) => {
+        if (!sb.versions().previous) return c.json({ error: 'There is no earlier version.' }, 409);
+        const started = build(sb.rollback);
         return c.json(answer(started), started ? 200 : 409);
       })
   );
