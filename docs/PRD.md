@@ -122,7 +122,7 @@ Threads never see each other's files or sessions.
 
 **Other**
 - The server listens only on `127.0.0.1`, and every request needs a local token.
-- Claude Code, Codex and their adapters are installed in the sandbox image at versions that were tested together. Settings can check npm for newer ones, rebuild the image with them, and go back.
+- Claude Code, Codex and their adapters are installed in the sandbox image at default versions. Settings can check for updates, install them, and reset to the defaults.
 - One command to start. Data goes in SQLite at `~/.frencrew/`. $0 beyond the subscriptions.
 
 ## Roadmap

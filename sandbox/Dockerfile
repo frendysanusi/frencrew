@@ -7,7 +7,7 @@ RUN apt-get update \
 # Codex and its adapter are the versions the spikes verified (docs/SPIKES.md), and Codex matches what
 # codex-acp pins. Claude Code lists its models itself, so a new model needs a newer pin here, with the
 # adapter release built for it.
-# These are the tested versions. Settings can build the image with newer ones.
+# The default versions. Settings can update them.
 ARG CLAUDE_CODE=2.1.358
 ARG CLAUDE_ACP=0.120.1
 ARG CODEX=0.172.0

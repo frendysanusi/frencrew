@@ -5,24 +5,16 @@ import { api } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { primary, secondary } from './signin.tsx';
 
-const PARTS: [keyof Versions, string, string][] = [
-  [
-    'CLAUDE_CODE',
-    'Claude Code',
-    'The CLI that runs Claude conversations. It decides which Claude models are offered.',
-  ],
-  ['CLAUDE_ACP', 'Claude adapter', 'How frencrew talks to Claude Code.'],
-  ['CODEX', 'Codex', 'The CLI that runs Codex conversations.'],
-  [
-    'CODEX_ACP',
-    'Codex adapter',
-    'How frencrew talks to Codex. Codex is kept at the version it is built for.',
-  ],
+const PARTS: [keyof Versions, string][] = [
+  ['CLAUDE_CODE', 'Claude Code'],
+  ['CLAUDE_ACP', 'Claude adapter'],
+  ['CODEX', 'Codex'],
+  ['CODEX_ACP', 'Codex adapter'],
 ];
 const same = (a: Versions, b: Versions) => PARTS.every(([part]) => a[part] === b[part]);
 
-// The CLIs inside the sandbox image: what is installed, and a way to move to the newest releases
-// or back to the ones frencrew was tested with.
+// The CLIs inside the sandbox image: what is installed, and a way to update them or go back to
+// the versions frencrew ships with.
 export function SandboxSection() {
   const [now, setNow] = useState<SandboxVersions | null>(null);
   const [latest, setLatest] = useState<Versions | null>(null);
@@ -54,14 +46,14 @@ export function SandboxSection() {
     const sure = await confirmAction(
       how === 'update'
         ? {
-            title: 'Update the sandbox?',
-            text: 'The sandbox image is rebuilt with the newest versions, which takes a few minutes. Conversations that are running go on with what they have. Newer versions were not tested with frencrew: if something breaks, come back here and go back to the tested ones.',
+            title: 'Update sandbox?',
+            text: "This takes a few minutes. Running conversations aren't interrupted. You can reset to the default versions at any time.",
             action: 'Update',
           }
         : {
-            title: 'Go back to the tested versions?',
-            text: 'The sandbox image is rebuilt with the versions frencrew was tested with.',
-            action: 'Go back',
+            title: 'Reset to default versions?',
+            text: "This takes a few minutes. Running conversations aren't interrupted.",
+            action: 'Reset',
           },
     );
     if (!sure) return;
@@ -78,23 +70,16 @@ export function SandboxSection() {
     <section aria-label="Sandbox" className="mt-10">
       <h2 className="mb-1 font-medium">Sandbox</h2>
       <p className="mb-4 text-sm text-muted-foreground">
-        Claude Code and Codex are installed inside the sandbox, not taken from this computer. A new model
-        usually needs a newer CLI.
+        Claude Code and Codex run inside the sandbox. Update them to get new models.
       </p>
       <ul className="mb-3 divide-y overflow-hidden rounded-xl border bg-card/80 shadow-xs">
-        {PARTS.map(([part, label, about]) => (
+        {PARTS.map(([part, label]) => (
           <li key={part} className="flex items-center justify-between gap-4 px-4 py-2.5">
-            <div className="min-w-0">
-              <div className="text-sm font-medium">{label}</div>
-              <div className="text-xs text-muted-foreground">{about}</div>
-            </div>
-            <div className="shrink-0 text-right font-mono text-xs">
+            <div className="text-sm font-medium">{label}</div>
+            <div className="shrink-0 font-mono text-xs">
               {now?.installed[part] ?? '…'}
               {now && latest && latest[part] !== now.installed[part] && (
-                <div className="text-primary">→ {latest[part]}</div>
-              )}
-              {now && now.tested[part] !== now.installed[part] && (
-                <div className="font-sans text-muted-foreground">tested: {now.tested[part]}</div>
+                <span className="text-primary"> → {latest[part]}</span>
               )}
             </div>
           </li>
@@ -103,16 +88,14 @@ export function SandboxSection() {
       {building && (
         <p className="mb-3 flex items-center gap-2 text-sm text-muted-foreground">
           <LoaderCircle size={14} className="shrink-0 animate-spin" aria-hidden />
-          Building the sandbox. This takes a few minutes.
+          Updating. This takes a few minutes.
         </p>
       )}
       {now?.image === 'failed' && (
-        <p className="mb-3 text-sm text-destructive">
-          The sandbox didn't build. Check that Docker is running.
-        </p>
+        <p className="mb-3 text-sm text-destructive">Update failed. Check that Docker is running.</p>
       )}
       {latest && now && !newer && !building && (
-        <p className="mb-3 text-sm text-muted-foreground">The newest versions are installed.</p>
+        <p className="mb-3 text-sm text-muted-foreground">Up to date.</p>
       )}
       {error && <p className="mb-3 text-sm text-destructive">{error}</p>}
       <div className="flex flex-wrap gap-2">
@@ -133,7 +116,7 @@ export function SandboxSection() {
         )}
         {now && !same(now.installed, now.tested) && (
           <button type="button" className={secondary} disabled={building} onClick={() => build('reset')}>
-            Back to tested versions
+            Reset to default
           </button>
         )}
       </div>

@@ -48,7 +48,7 @@ export function updateRoutes(
     return true;
   };
   const answer = (started: boolean) =>
-    started ? { ...now(), image: 'building' as const } : { error: 'The sandbox is already being built.' };
+    started ? { ...now(), image: 'building' as const } : { error: 'An update is already running.' };
   return (
     new Hono()
       .get('/', (c) => c.json(now()))
@@ -57,7 +57,7 @@ export function updateRoutes(
           return c.json(await latestVersions());
         } catch (error) {
           console.error(`sandbox: ${(error as Error).message}`);
-          return c.json({ error: 'Could not ask npm for the newest versions. Check the connection.' }, 502);
+          return c.json({ error: "Couldn't check for updates. Check your connection." }, 502);
         }
       })
       // What is installed is what npm names now, never what a request says.
@@ -66,7 +66,7 @@ export function updateRoutes(
         try {
           newest = await latestVersions();
         } catch {
-          return c.json({ error: 'Could not ask npm for the newest versions. Check the connection.' }, 502);
+          return c.json({ error: "Couldn't check for updates. Check your connection." }, 502);
         }
         const started = build(newest);
         return c.json(answer(started), started ? 200 : 409);
