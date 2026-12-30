@@ -16,6 +16,18 @@ export type SignInStatus = {
   signingIn: Partial<Record<Cli, 'waiting' | 'done' | 'failed'>>;
 };
 
+// The versions of the CLIs and their ACP adapters in the sandbox image, by the name of the
+// Dockerfile's build argument for each.
+export type Versions = { CLAUDE_CODE: string; CLAUDE_ACP: string; CODEX: string; CODEX_ACP: string };
+
+// `installed`: what the image is built with. `previous`: what it was built with before the last
+// update, if there was one.
+export type SandboxVersions = {
+  installed: Versions;
+  previous: Versions | null;
+  image: SignInStatus['image'];
+};
+
 export type SignInStart = { url: string; code?: string };
 
 export type Thread = {

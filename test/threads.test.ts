@@ -819,6 +819,15 @@ describe('threads API', () => {
     expect((await t.call('POST', `/${id}/requests/${card.id}`, { optionId: 'reject' })).status).toBe(404);
   });
 
+  it('starts in Auto when no access mode is picked', async () => {
+    const t = setup();
+    const res = await t.call('POST', '', { text: 'hi', model: 'haiku' });
+    const { id } = (await res.json()) as { id: string };
+    await t.settled(id);
+    expect((await t.detail(id)).thread.approvals).toBe('auto');
+    expect(t.calls.find((c) => c.method === 'session/set_mode')?.params.modeId).toBe('auto');
+  });
+
   it('asks nothing in Full access, and follows a switch on a running session', async () => {
     const t = setup();
     const { id } = await t.create('ASK', 'full');
@@ -891,6 +900,51 @@ describe('threads API', () => {
     t.opts.refuseMode = true;
     expect((await t.call('PATCH', `/${id}`, { approvals: 'ask' })).status).toBe(409);
     expect((await t.detail(id)).thread.approvals).toBe('full');
+  });
+
+  it('changes the model and reasoning level of a running conversation, within its own CLI', async () => {
+    const t = setup();
+    const { id } = await t.create('hello');
+    await t.settled(id);
+    const set = () =>
+      t.calls
+        .filter((c) => c.method === 'session/set_config_option')
+        .map((c) => [c.params.configId, c.params.value]);
+    expect(set()).toEqual([
+      ['model', 'haiku'],
+      ['effort', 'high'],
+    ]);
+
+    const res = await t.call('PATCH', `/${id}`, { model: 'sonnet', effort: null });
+    expect(await res.json()).toMatchObject({ model: 'sonnet', effort: null, approvals: 'full' });
+    // The live session takes it at once, and is not set again by the next message.
+    expect(set().slice(2)).toEqual([
+      ['model', 'sonnet'],
+      ['effort', 'default'],
+    ]);
+    await t.call('POST', `/${id}/messages`, { text: 'again' });
+    const { items } = await t.settled(id);
+    expect(set()).toHaveLength(4);
+    expect(items.some((i) => i.kind === 'notice' && i.text === 'Switched to Sonnet 5.5.')).toBe(true);
+
+    // A model of the other CLI, or of none, is refused.
+    expect((await t.call('PATCH', `/${id}`, { model: 'gpt-6-luna' })).status).toBe(400);
+    expect((await t.call('PATCH', `/${id}`, { model: 'no such model!' })).status).toBe(400);
+    expect((await t.detail(id)).thread.model).toBe('sonnet');
+  });
+
+  it('starts a turn with the model chosen while the sandbox was still starting', async () => {
+    const t = setup(fakeSandboxes({ syncMs: 30 }));
+    const { id } = await t.create('hello');
+    expect((await t.call('PATCH', `/${id}`, { model: 'sonnet' })).status).toBe(200);
+    await t.settled(id);
+    const models = t.calls
+      .filter((c) => c.method === 'session/set_config_option' && c.params.configId === 'model')
+      .map((c) => c.params.value);
+    expect(models.at(-1)).toBe('sonnet');
+    expect(t.calls.map((c) => c.method).lastIndexOf('session/set_config_option')).toBeLessThan(
+      t.calls.findIndex((c) => c.method === 'session/prompt'),
+    );
   });
 
   it('closes a card that Claude withdraws, and goes back to working', async () => {

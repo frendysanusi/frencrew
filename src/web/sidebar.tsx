@@ -20,7 +20,7 @@ import { confirmAction } from './confirm.tsx';
 import { SECTIONS } from './sections.ts';
 import { SIGN_IN, useSignInStatus } from './signin.tsx';
 import { type Theme, useTheme } from './theme.ts';
-import { threadLink } from './thread.tsx';
+import { newThreadLink, threadLink, useNewThreadLink } from './thread.tsx';
 
 const item =
   'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground';
@@ -98,7 +98,8 @@ export function Sidebar({ full }: { full?: boolean }) {
   const grouped = groupedBy(threads);
   const results = threads.filter((t) => t.automationId && t.unread && !t.archived && t.status !== 'working');
   const navigate = useNavigate();
-  // Ctrl or ⌘ with K starts a conversation. Alt with ↑ or ↓ goes through them in the list's order.
+  const { title: newTitle, ...newLink } = useNewThreadLink();
+  // Ctrl or ⌘ with K starts a conversation, in the project that is open if one is. Alt with ↑ or ↓ goes through them in the list's order.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // On a Mac, Ctrl with K belongs to the text field. Nothing is left behind an open dialog.
@@ -107,7 +108,8 @@ export function Sidebar({ full }: { full?: boolean }) {
         !event.shiftKey && !event.altKey && !document.querySelector('[role=dialog], [role=alertdialog]');
       if (mod && plain && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        void navigate({ to: '/' }).then(() => document.querySelector<HTMLElement>('main textarea')?.focus());
+        const { title: _title, ...link } = newThreadLink(location.pathname, useStore.getState().projects);
+        void navigate(link).then(() => document.querySelector<HTMLElement>('main textarea')?.focus());
         return;
       }
       const typing = (event.target as HTMLElement).closest('input, textarea, select, [contenteditable]');
@@ -151,7 +153,7 @@ export function Sidebar({ full }: { full?: boolean }) {
           asChild
           className={`mb-2 justify-start ${full ? '' : 'max-[900px]:justify-center max-[900px]:px-0'}`}
         >
-          <Link to="/" title="New conversation">
+          <Link {...newLink} title={newTitle}>
             <Plus aria-hidden />
             <span className={narrow}>New conversation</span>
           </Link>

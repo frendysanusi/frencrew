@@ -105,7 +105,16 @@ type RequestItem = Extract<TimelineItem, { kind: 'request' }>;
 type Ask = { item: RequestItem; close: (answer: RequestAnswer | null) => void };
 // `login`: which version of the shared login this sandbox last synced with.
 // `proxy`: the offline proxy's address when this sandbox started, which is all it may reach.
-type Live = { acp: Acp; sessionId: string; login: number; proxy?: string; harness: Harness };
+// `model`, `effort`: what the session was last set to, which a thread's own may have moved on from.
+type Live = {
+  acp: Acp;
+  sessionId: string;
+  login: number;
+  proxy?: string;
+  harness: Harness;
+  model?: string;
+  effort?: string | null;
+};
 type Deps = {
   db: BetterSQLite3Database<typeof schema>;
   sb: Sandboxes;
@@ -564,15 +573,27 @@ export function createThreads({
       update(row.id, { sessionId });
     }
     remember(started, harness);
-    await acp.call('session/set_config_option', { sessionId, configId: 'model', value: row.model });
-    if (row.effort) {
-      const configId = HARNESS[harness].effort;
-      await acp.call('session/set_config_option', { sessionId, configId, value: row.effort });
-    }
+    const live: Live = { acp, sessionId, login, proxy, harness };
+    await tune(live, row);
     alive();
-    const live = { acp, sessionId, login, proxy, harness };
     sessions.set(row.id, live);
     return live;
+  }
+
+  // Sets the session to the thread's model and reasoning level, where it is not there already.
+  async function tune(live: Live, row: Pick<Row, 'model' | 'effort'>) {
+    const set = (configId: string, value: string) =>
+      live.acp.call('session/set_config_option', { sessionId: live.sessionId, configId, value });
+    if (live.model !== row.model) {
+      await set('model', row.model);
+      live.model = row.model;
+    }
+    if (live.effort === row.effort) return;
+    // Back to the CLI's own level, where it has a name for that. A new session starts there anyway.
+    const level =
+      row.effort ?? (options[live.harness]?.efforts.some((e) => e.value === 'default') ? 'default' : null);
+    if (level && (row.effort || live.effort)) await set(HARNESS[live.harness].effort, level);
+    live.effort = row.effort;
   }
 
   // Frees the thread's sandbox: every way a sandbox ends goes through here.
@@ -642,6 +663,8 @@ export function createThreads({
       if (stoppedNow()) throw new Stopped();
       // Every turn starts in the mode the thread has now, whatever happened since the last one.
       await setMode(live, find(id)?.approvals ?? 'ask');
+      // And with the model it has now, if that changed while its sandbox was starting.
+      await tune(live, find(id) ?? row);
       let text = item.text;
       const moved = await refresh(id);
       if (stoppedNow()) throw new Stopped();
@@ -801,20 +824,45 @@ export function createThreads({
       modeId: live.harness === 'codex' ? CODEX_MODE : MODE[approvals],
     });
 
-  // Applies from the agent's next action. A running session must take it before it counts.
-  async function setApprovals(id: string, approvals: unknown): Promise<Thread> {
-    const { harness } = need(id);
+  // What can change in a running conversation: its access mode, and its model and reasoning level
+  // among those of its own CLI. A running session must take a change before it counts.
+  async function change(
+    id: string,
+    input: { approvals?: unknown; model?: unknown; effort?: unknown },
+  ): Promise<Thread> {
+    const row = need(id);
+    const { harness } = row;
+    const who = HARNESS[harness].name;
+    const { approvals = row.approvals, model = row.model } = input ?? {};
+    const effort =
+      input?.effort === undefined ? row.effort : input.effort === 'default' ? null : input.effort;
     if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
     if (harness === 'codex' && approvals !== 'full') {
       throw new ThreadError(409, 'Codex conversations always run with Full access.');
     }
+    if (typeof model !== 'string' || !VALUE.test(model)) throw new ThreadError(400, 'Pick a model.');
+    if (effort !== null && (typeof effort !== 'string' || !VALUE.test(effort))) {
+      throw new ThreadError(400, 'Pick a reasoning level.');
+    }
+    // The other CLI's models are not this conversation's to pick: its session lives in its own CLI.
+    const offers = options[harness]?.models;
+    if (model !== row.model && offers && !offers.some((m) => m.value === model)) {
+      throw new ThreadError(400, `${who} does not offer that model. Start a new conversation for it.`);
+    }
     const live = sessions.get(id);
     if (live) {
-      await setMode(live, approvals).catch(() => {
-        throw new ThreadError(409, "Claude didn't take the change. Try again.");
-      });
+      try {
+        if (approvals !== row.approvals) await setMode(live, approvals);
+        await tune(live, { model, effort });
+      } catch {
+        throw new ThreadError(409, `${who} didn't take the change. Try again.`);
+      }
     }
-    db.update(threads).set({ approvals }).where(eq(threads.id, id)).run();
+    db.update(threads).set({ approvals, model, effort }).where(eq(threads.id, id)).run();
+    if (model !== row.model && !gone(id)) {
+      const name = offers?.find((m) => m.value === model)?.name ?? model;
+      add(id, { id: randomUUID(), kind: 'notice', text: `Switched to ${name}.` });
+    }
     announce(id);
     return toThread(need(id));
   }
@@ -900,7 +948,7 @@ export function createThreads({
     const text = message(input.text);
     const { model, effort, files: access = 'read_write', network = 'open', harness = 'claude' } = input;
     if (harness !== 'claude' && harness !== 'codex') throw new ThreadError(400, 'Pick a model.');
-    const approvals = harness === 'codex' ? 'full' : (input.approvals ?? 'ask');
+    const approvals = harness === 'codex' ? 'full' : (input.approvals ?? 'auto');
     if (!isMode(approvals)) throw new ThreadError(400, 'Pick an access mode.');
     if (access !== 'read_write' && access !== 'read_only')
       throw new ThreadError(400, 'Pick a files setting.');
@@ -1369,7 +1417,7 @@ export function createThreads({
     markRead,
     archive,
     respond,
-    setApprovals,
+    change,
     diff,
     bringDraft,
     bring,
@@ -1463,7 +1511,7 @@ export function threadRoutes(t: Threads) {
       return c.body(null, 204);
     })
     .patch('/:id', async (c) =>
-      c.json(await t.setApprovals(c.req.param('id'), (await c.req.json().catch(() => ({}))).approvals)),
+      c.json(await t.change(c.req.param('id'), await c.req.json().catch(() => ({})))),
     )
     .delete('/:id', async (c) => {
       await t.remove(c.req.param('id'));
