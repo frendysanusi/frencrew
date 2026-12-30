@@ -6,6 +6,12 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 
 ## What it is
 
+- **The goal: working in frencrew is like running Claude Code or Codex yourself, except that nothing they do can harm your machine.** Same CLIs, same models, same tools, your skills. The differences are the ones the sandbox exists for:
+  - it works on a copy of your repo, and its work comes back only as a branch you ask for;
+  - it sees committed files, not `.env` or anything else git ignores;
+  - it cannot reach your home folder, your SSH keys, your LAN or other conversations;
+  - it cannot push, as it has no remote and no credentials of yours.
+
 - A personal web app on your laptop, used at `localhost`. The MVP targets **Linux**. macOS comes later, so nothing may be Linux-host-specific.
 - **You pick a model; the model picks the CLI:**
   - Claude → **Claude Code**
@@ -109,7 +115,8 @@ Threads never see each other's files or sessions.
 - Every AI call runs in a sandbox. There is no "run on host" option: it wouldn't save memory and it would break isolation.
 - One container per thread. It stops after 10 minutes idle. At most 3 run at once: a new one takes the place of an idle one, and waits only when all 3 are working.
 - Only these are mounted: the thread's workspace, the thread's CLI session data, the CLI login file and the skills (read-only). Never your home folder, `~/.ssh`, the Docker socket or other workspaces.
-- Runs as a non-root user with CPU and memory limits.
+- Runs as a non-root user. A sandbox may use up to half of Docker's memory and CPUs (at least 2 GB and 2 CPUs) and 4096 processes, so builds and test runs behave as they do outside it.
+- The image has what an agent expects on a developer's machine: git, Node with npm, pnpm and yarn, Python with pip and venv, a C toolchain, ripgrep, jq, curl, zip. Nothing can be installed system-wide at run time.
 
 **Credentials**
 - Claude and ChatGPT logins: you sign in through the official CLI, run inside a sandbox. The login is stored in a private Docker volume, and frencrew never reads it.

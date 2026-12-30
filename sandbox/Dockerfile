@@ -4,6 +4,14 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl git iptables procps ripgrep tini tmux \
   && rm -rf /var/lib/apt/lists/*
 
+# What an agent reaches for on a developer's own machine: nothing can be installed system-wide once
+# the sandbox runs, as its root filesystem is read-only and it has no root.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    build-essential file jq less python3 python3-pip python3-venv python-is-python3 unzip zip \
+  && rm -rf /var/lib/apt/lists/* \
+  && npm install -g pnpm@10 && npm cache clean --force
+
 # Versions verified by the spikes (docs/SPIKES.md). Codex matches what codex-acp pins.
 RUN npm install -g \
     @anthropic-ai/claude-code@2.1.337 \
