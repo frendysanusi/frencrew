@@ -4,11 +4,13 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl git iptables procps ripgrep tini tmux \
   && rm -rf /var/lib/apt/lists/*
 
-# Versions verified by the spikes (docs/SPIKES.md). Codex matches what codex-acp pins.
+# Codex and its adapter are the versions the spikes verified (docs/SPIKES.md), and Codex matches what
+# codex-acp pins. Claude Code lists its models itself, so a new model needs a newer pin here, with the
+# adapter release built for it.
 RUN npm install -g \
-    @anthropic-ai/claude-code@2.1.337 \
+    @anthropic-ai/claude-code@2.1.358 \
     @openai/codex@0.172.0 \
-    @agentclientprotocol/claude-agent-acp@0.115.0 \
+    @agentclientprotocol/claude-agent-acp@0.120.1 \
     @agentclientprotocol/codex-acp@2.13.0 \
   && npm cache clean --force
 

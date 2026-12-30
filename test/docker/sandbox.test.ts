@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { PassThrough, Readable } from 'node:stream';
 import Docker from 'dockerode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDiff } from '../../src/server/diff.ts';
-import { createSandboxes } from '../../src/server/sandbox.ts';
+import { createSandboxes, SKILLS_DIR } from '../../src/server/sandbox.ts';
 
 const PREFIX = `frencrew-test-${process.pid}`;
 const NAME = `${PREFIX}-sb`;
@@ -126,10 +126,15 @@ describe("the user's own skills", () => {
       await sb.start(name);
     };
     const look = async (cmd: string) => (await sb.exec(name, ['sh', '-c', cmd])).output.trim();
+    // Every sandbox also has frencrew's own skills.
+    const own = readdirSync(SKILLS_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+    const listed = (...mine: string[]) => [...mine, ...own].sort().join('\n');
 
     await start([skill('personal'), skill('company')]);
     for (const cli of ['.claude', '.codex']) {
-      expect(await look(`ls ~/${cli}/skills`)).toBe('company\npersonal');
+      expect(await look(`ls ~/${cli}/skills`)).toBe(listed('company', 'personal'));
     }
     expect(await look('cat ~/.claude/skills/company/SKILL.md')).toContain('name: company');
     expect(await look('touch /skills-user/company/x 2>&1')).toContain('Read-only file system');
@@ -141,7 +146,9 @@ describe("the user's own skills", () => {
     // own, to somewhere that is not there right now, is left alone.
     await look('ln -s /workspace/not-yet ~/.claude/skills/own');
     await start([skill('personal')]);
-    expect(await look('ls ~/.claude/skills; ls ~/.codex/skills')).toBe('own\npersonal\npersonal');
+    expect(await look('ls ~/.claude/skills; ls ~/.codex/skills')).toBe(
+      `${listed('own', 'personal')}\n${listed('personal')}`,
+    );
 
     // A skill whose folder is gone makes no folder on this computer, and stops the start.
     await sb.remove(name);
