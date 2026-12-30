@@ -10,7 +10,7 @@ import { connect } from './client.ts';
 import { ConfirmHost } from './confirm.tsx';
 import { OPEN } from './notify.ts';
 import { BrandMark, Sidebar } from './sidebar.tsx';
-import { threadLink } from './thread.tsx';
+import { threadLink, useNewThreadLink } from './thread.tsx';
 
 export function Layout() {
   useEffect(connect, []);
@@ -21,6 +21,7 @@ export function Layout() {
   useEffect(() => setDrawer(false), [pathname]);
   // A click on a notification opens its conversation.
   const navigate = useNavigate();
+  const { title: newTitle, ...newLink } = useNewThreadLink();
   useEffect(() => {
     const open = (event: Event) => void navigate(threadLink((event as CustomEvent<Thread>).detail));
     window.addEventListener(OPEN, open);
@@ -51,8 +52,8 @@ export function Layout() {
             <BrandMark className="size-6" />
             <span className="font-semibold tracking-tight">frencrew</span>
           </Link>
-          <Button asChild variant="ghost" size="icon" aria-label="New conversation">
-            <Link to="/">
+          <Button asChild variant="ghost" size="icon" aria-label={newTitle}>
+            <Link {...newLink}>
               <Plus />
             </Link>
           </Button>
