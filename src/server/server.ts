@@ -12,6 +12,7 @@ import { type Automations, automationRoutes, createAutomations } from './automat
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
 import { folderRoutes } from './folders.ts';
+import { createGitHub, type GitHub, gitHubRoutes } from './github.ts';
 import { createProjects, type Projects, projectRoutes } from './projects.ts';
 import { createSandboxes, type Sandboxes, SKILLS_DIR } from './sandbox.ts';
 import { createSignIn, type SignIn, signInRoutes } from './signin.ts';
@@ -31,6 +32,7 @@ export function createApp(
   skills?: Skills,
   automations?: Automations,
   sandboxes?: Sandboxes,
+  github?: GitHub,
 ) {
   const app = new Hono();
   app.get('/api/login', login(token));
@@ -48,6 +50,7 @@ export function createApp(
       '/api/sandbox',
       updateRoutes(sandboxes, () => threads?.loginChanged()),
     );
+  if (github) app.route('/api/plugins/github', gitHubRoutes(github));
   app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
   if (webDir) {
     app.use('/*', serveStatic({ root: webDir }));
@@ -64,7 +67,8 @@ export async function startServer(config: Config, given?: Sandboxes) {
   const signIn = createSignIn(sandboxes, config.prefix, () => threads.loginChanged());
   // The WebSocket server exists only once the HTTP server listens.
   let broadcast: (message: ServerMessage) => void = () => {};
-  const projects = createProjects(db, { clones: join(home, 'repos') });
+  const github = createGitHub(sandboxes, config.prefix);
+  const projects = createProjects(db, { clones: join(home, 'repos'), token: github.token });
   const skills = createSkills(db, SKILLS_DIR, join(home, 'skills'));
   const threads = createThreads({
     db,
@@ -88,7 +92,7 @@ export async function startServer(config: Config, given?: Sandboxes) {
   const automations = createAutomations({ db, threads });
   automations.start();
   const web = existsSync(WEB_DIR) ? WEB_DIR : null;
-  const app = createApp(token, web, signIn, threads, projects, skills, automations, sandboxes);
+  const app = createApp(token, web, signIn, threads, projects, skills, automations, sandboxes, github);
 
   const server = await new Promise<Server>((resolve) => {
     const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: config.port }, () =>
