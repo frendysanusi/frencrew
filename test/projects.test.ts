@@ -5,24 +5,28 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { describe, expect, it } from 'vitest';
 import { COOKIE } from '../src/server/auth.ts';
 import { openDb } from '../src/server/db.ts';
+import { listFolders } from '../src/server/folders.ts';
 import { branchName, createProjects } from '../src/server/projects.ts';
 import * as schema from '../src/server/schema.ts';
 import { createApp } from '../src/server/server.ts';
-import type { Branches, Project } from '../src/shared/types.ts';
+import type { Branches, FolderListing, Project } from '../src/shared/types.ts';
 
 const TOKEN = 'a'.repeat(64);
 const HOST = '127.0.0.1:7420';
-const temp = (name: string) => mkdtempSync(join(tmpdir(), `frencrew-${name}-`));
+// Where it really is: on a Mac the temp folder is a link, and git names what it leads to.
+const temp = (name: string) => realpathSync(mkdtempSync(join(tmpdir(), `frencrew-${name}-`)));
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
 
@@ -88,6 +92,42 @@ describe('projects', () => {
     expect(added).toMatchObject({ status: 201, body: { name: basename(repo), path: repo } });
     expect((await t.add(repo)).status).toBe(409);
     expect(await (await t.call('GET', '')).json()).toEqual([added.body]);
+  });
+
+  it('lists the folders of a folder, to pick one without typing its path', async () => {
+    const root = temp('folders');
+    mkdirSync(join(root, 'beta', '.git'), { recursive: true });
+    mkdirSync(join(root, 'Alpha'));
+    mkdirSync(join(root, '.hidden'));
+    writeFileSync(join(root, 'file.txt'), '');
+    symlinkSync(join(root, 'Alpha'), join(root, 'link'));
+    expect(listFolders(root)).toEqual({
+      path: root,
+      parent: dirname(root),
+      repo: false,
+      folders: [
+        { name: 'Alpha', path: join(root, 'Alpha'), repo: false },
+        { name: 'beta', path: join(root, 'beta'), repo: true },
+        { name: 'link', path: join(root, 'link'), repo: false },
+      ],
+    });
+    expect(listFolders(join(root, 'beta'))).toMatchObject({ repo: true, folders: [] });
+    expect(listFolders('~/x', root)).toBeNull();
+    expect(listFolders('~', root)?.path).toBe(root);
+    expect(listFolders(undefined, root)?.path).toBe(root);
+    expect(listFolders('/')).toMatchObject({ path: '/', parent: null });
+    for (const bad of ['relative', join(root, 'missing'), join(root, 'file.txt')]) {
+      expect(listFolders(bad)).toBeNull();
+    }
+
+    const app = createApp(TOKEN, null);
+    const get = (query: string, cookie = `${COOKIE}=${TOKEN}`) =>
+      app.request(`http://${HOST}/api/folders${query}`, { headers: { host: HOST, cookie } });
+    expect(((await (await get(`?path=${encodeURIComponent(root)}`)).json()) as FolderListing).path).toBe(
+      root,
+    );
+    expect((await get('?path=nope')).status).toBe(400);
+    expect((await get('', '')).status).toBe(401);
   });
 
   it('lists the branches and says which one is checked out', async () => {
