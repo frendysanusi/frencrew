@@ -173,11 +173,36 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
     return { bundle, format, ...(await identity(id)) };
   }
 
+  // The commit a branch is at now, or null when the branch or the repo is gone.
+  async function tip(id: string, branch: string) {
+    try {
+      return await git(await repo(id), 'rev-parse', '-q', '--verify', `refs/heads/${branch}^{commit}`);
+    } catch {
+      return null;
+    }
+  }
+
+  // A bundle of the branch's commits that a copy holding the commit `have` lacks: all of them when
+  // the branch no longer builds on `have`.
+  async function since(id: string, branch: string, have: string) {
+    const path = await repo(id);
+    const ref = `refs/heads/${branch}`;
+    const builds = await git(path, 'merge-base', '--is-ancestor', have, ref).then(
+      () => true,
+      () => false,
+    );
+    return (): Readable =>
+      spawn('git', args(path, ['bundle', 'create', '-', ref, ...(builds ? [`^${have}`] : [])]), {
+        env: ENV,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).stdout;
+  }
+
   // Adds the branch `given` to the repo, at the one commit in the bundle file: work from a sandbox,
   // which is checked like anything fetched from a stranger. That commit must sit right on top of
-  // `base`, when that is known. Nothing else in the repo changes: not the files, the checked-out
+  // one of `bases`, when any is known. Nothing else in the repo changes: not the files, the checked-out
   // branch or any other branch, and never a branch that is already there.
-  async function bring(id: string, given: unknown, bundle: string, base: string | null) {
+  async function bring(id: string, given: unknown, bundle: string, bases: string[]) {
     const path = await repo(id);
     const name = typeof given === 'string' ? given.trim() : '';
     if (!name) throw new ProjectError(400, 'Type a name for the branch.');
@@ -225,7 +250,7 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
       createReadStream(bundle, { start: pack }).on('error', fail).pipe(checker.stdin);
     });
     const [, parent, more] = (await git(path, 'rev-list', '--parents', '-n', '1', commit)).split(' ');
-    if (!parent || more || (base && parent !== base))
+    if (!parent || more || (bases.length && !bases.includes(parent)))
       throw new Error('the commit is not on top of where the thread started');
     // The empty value: only if no such branch was made in the meantime.
     await git(path, 'update-ref', '--no-deref', ref, commit, '').catch(() => {
@@ -277,6 +302,8 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
     remove,
     branches,
     source,
+    tip,
+    since,
     bring,
     suggest,
     identity,

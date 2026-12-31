@@ -43,7 +43,7 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 
 **Threads**
 1. Register a local git repo as a project.
-2. A Projects thread clones a branch you pick into its sandbox. Uncommitted and untracked files (such as `.env`) are never included.
+2. A Projects thread clones a branch you pick into its sandbox. Uncommitted and untracked files (such as `.env`) are never included. When the branch gets new commits in your repo, the clone gets them before the thread's next message: an untouched clone moves along, and one with work in it gets them as `origin/<branch>`.
 3. An Assistant thread starts with an empty workspace.
 4. The model picker chooses the CLI. After the first message, only models for that CLI are shown.
 5. Answers stream in as they're written.
@@ -107,6 +107,7 @@ Threads never see each other's files or sessions.
 
 **Sandbox**
 - Every AI call runs in a sandbox. There is no "run on host" option: it wouldn't save memory and it would break isolation.
+- A project is cloned into the sandbox, never mounted. A mounted repo would let an agent's mistake delete work you have not committed, read files git ignores (`.env`), and write git hooks or config that later run on the host. Instructions to the agent lower the odds of that and cannot rule it out; a copy can.
 - One container per thread. It stops after 10 minutes idle. At most 3 run at once: a new one takes the place of an idle one, and waits only when all 3 are working.
 - Only these are mounted: the thread's workspace, the thread's CLI session data, the CLI login file and the skills (read-only). Never your home folder, `~/.ssh`, the Docker socket or other workspaces.
 - Runs as a non-root user with CPU and memory limits.

@@ -345,6 +345,81 @@ describe('repo seeding', () => {
     expect(await inWorkspace('cat new.txt')).toBe('mine');
   }, 120_000);
 
+  it('brings a workspace up to date with its branch, and moves it only while it is untouched', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'frencrew-repo-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'host@example.com');
+    git('config', 'user.name', 'Host');
+    const commit = (file: string, text: string) => {
+      writeFileSync(join(repo, file), text);
+      git('add', file);
+      git('commit', '-q', '-m', `${file} ${text.trim()}`);
+      return git('rev-parse', 'main').trim();
+    };
+    const since = (have?: string) => () =>
+      spawn('git', ['-C', repo, 'bundle', 'create', '-', 'refs/heads/main', ...(have ? [`^${have}`] : [])], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).stdout;
+    const volume = `${PREFIX}-work9`;
+    const inside = (script: string, mode = '') =>
+      run(['sh', '-c', `cd /workspace && ${script}`], {
+        Binds: [`${volume}:/workspace${mode}`],
+        NetworkMode: 'none',
+      });
+    const helper = `${PREFIX}-sync`;
+    const how = {
+      branch: 'main',
+      work: 'fc/abc123',
+      name: 'Dev One',
+      email: 'dev@example.com',
+      format: 'sha1',
+    };
+    const first = commit('a.txt', 'one\n');
+    await sb.seed(`${PREFIX}-seed`, volume, since(), how);
+    // A hook the agent left must not run when the copy is brought up to date.
+    await inside(
+      'for h in post-merge reference-transaction post-checkout; do printf "#!/bin/sh\ntouch /workspace/HOOK_RAN\n" > .git/hooks/$h; chmod +x .git/hooks/$h; done',
+    );
+
+    // Untouched: the files and the work branch move along.
+    const second = commit('a.txt', 'two\n');
+    expect(await sb.sync(helper, volume, since(first), { branch: 'main', prev: first })).toBe('forwarded');
+    expect(
+      (await inside('cat a.txt; git rev-parse HEAD origin/main; git branch --show-current', ':ro')).split(
+        /\r?\n/,
+      ),
+    ).toEqual(['two', second, second, 'fc/abc123']);
+
+    // With work of the agent's, even uncommitted: only the note of where the branch is moves.
+    await inside('echo mine > mine.txt');
+    const third = commit('b.txt', 'three\n');
+    expect(await sb.sync(helper, volume, since(second), { branch: 'main', prev: second })).toBe('adopted');
+    expect(
+      (await inside('ls | sort | tr "\\n" " "; echo; git rev-parse HEAD origin/main', ':ro')).split(/\r?\n/),
+    ).toEqual(['a.txt mine.txt ', second, third]);
+    // The changes are measured from where the work stands: the new commit only once it builds on it.
+    const paths = async (base: string, next: string) =>
+      parseDiff((await sb.diff(volume, base, 'main', 100_000, next)).output).files.map((f) => f.path);
+    expect(await paths(second, third)).toEqual(['mine.txt']);
+    await inside(
+      'git() { command git -c core.hooksPath=/dev/null "$@"; }; git add mine.txt && git commit -q -m mine && git merge -q --no-edit origin/main',
+    );
+    expect(await paths(second, third)).toEqual(['mine.txt']);
+    expect(await paths(second, '')).toEqual(['b.txt', 'mine.txt']);
+
+    // A branch that was rewritten is taken as it is, and the work stays where it was.
+    git('checkout', '-q', '--orphan', 'fresh');
+    commit('c.txt', 'new\n');
+    git('branch', '-f', 'main', 'fresh');
+    const rewritten = git('rev-parse', 'main').trim();
+    expect(await sb.sync(helper, volume, since(), { branch: 'main', prev: third })).toBe('adopted');
+    expect(
+      (await inside('git rev-parse origin/main; ls | sort | tr "\\n" " "', ':ro')).split(/\r?\n/),
+    ).toEqual([rewritten, 'a.txt b.txt mine.txt']);
+    expect(await inside('ls HOOK_RAN 2>/dev/null | wc -l', ':ro')).toBe('0');
+  }, 180_000);
+
   it("reads a workspace's changes without trusting its repo", async () => {
     const repo = mkdtempSync(join(tmpdir(), 'frencrew-repo-'));
     const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' });

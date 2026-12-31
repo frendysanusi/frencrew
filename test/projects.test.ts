@@ -154,6 +154,38 @@ describe('projects', () => {
     await expect(t.projects.source(body.id, 'nope')).rejects.toThrow('That branch is not in the repo.');
   });
 
+  it('says where a branch is now, and hands over only the commits a copy lacks', async () => {
+    const t = setup();
+    const repo = makeRepo();
+    const { body } = await t.add(repo);
+    const first = git(repo, 'rev-parse', 'main').trim();
+    expect(await t.projects.tip(body.id, 'main')).toBe(first);
+    expect(await t.projects.tip(body.id, 'nope')).toBeNull();
+
+    const clone = join(temp('clone'), 'out');
+    const file = join(temp('bundle'), 'repo.bundle');
+    writeFileSync(file, await buffer((await t.projects.source(body.id, 'main')).bundle()));
+    execFileSync('git', ['clone', '-q', '-b', 'main', file, clone]);
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'second');
+    const second = git(repo, 'rev-parse', 'main').trim();
+    expect(await t.projects.tip(body.id, 'main')).toBe(second);
+    const more = join(temp('bundle'), 'more.bundle');
+    writeFileSync(more, await buffer((await t.projects.since(body.id, 'main', first))()));
+    // It builds on the commit the copy has, and holds nothing older.
+    expect(git(clone, 'bundle', 'verify', more)).toContain('requires this ref');
+    git(clone, 'fetch', '-q', more, '+refs/heads/main:refs/remotes/origin/main');
+    expect(git(clone, 'rev-parse', 'origin/main').trim()).toBe(second);
+
+    // A branch that was rewritten no longer builds on what the copy has: then all of it comes.
+    git(repo, 'checkout', '-q', '--orphan', 'fresh');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'rewritten');
+    git(repo, 'branch', '-f', 'main', 'fresh');
+    const whole = join(temp('bundle'), 'whole.bundle');
+    writeFileSync(whole, await buffer((await t.projects.since(body.id, 'main', second))()));
+    git(clone, 'fetch', '-q', whole, '+refs/heads/main:refs/remotes/origin/main');
+    expect(git(clone, 'log', '--format=%s', 'origin/main').trim()).toBe('rewritten');
+  });
+
   it('leaves the repo on disk exactly as it was', async () => {
     const t = setup();
     const repo = makeRepo();
@@ -286,7 +318,10 @@ describe('projects', () => {
     const index = statSync(join(repo, '.git', 'index')).mtimeMs;
     const { bundle, commit } = handedOver(repo, base);
 
-    expect(await t.projects.bring(id, ' feature/x ', bundle, base)).toEqual({ branch: 'feature/x', commit });
+    expect(await t.projects.bring(id, ' feature/x ', bundle, [base])).toEqual({
+      branch: 'feature/x',
+      commit,
+    });
     expect(statSync(join(repo, '.git', 'index')).mtimeMs).toBe(index);
     expect(git(repo, 'rev-parse', 'feature/x').trim()).toBe(commit);
     expect(git(repo, 'show', 'feature/x:made.txt')).toBe('by the agent\n');
@@ -299,7 +334,7 @@ describe('projects', () => {
 
     // A name that is taken is never moved, also not forward.
     const refused = async (name: unknown, status: number) =>
-      expect(await t.projects.bring(id, name, bundle, base).catch((e) => e.status)).toBe(status);
+      expect(await t.projects.bring(id, name, bundle, [base]).catch((e) => e.status)).toBe(status);
     await refused('feature/x', 409);
     await refused('main', 409);
     expect(git(repo, 'rev-parse', 'main').trim()).toBe(base);
@@ -342,7 +377,7 @@ describe('projects', () => {
     const later = git(repo, 'rev-parse', 'main').trim();
     const failed = async (bundle: string, from: string | null) =>
       expect(
-        await t.projects.bring(id, 'new', bundle, from).then(
+        await t.projects.bring(id, 'new', bundle, from ? [from] : []).then(
           () => 'created',
           () => 'refused',
         ),
@@ -380,12 +415,12 @@ describe('projects', () => {
       git(clone, 'bundle', 'create', '-q', join(clone, 'away.bundle'), 'refs/heads/out', `^${root}`);
     });
     expect(
-      await t.projects.bring(id, 'new', join(away.clone, 'away.bundle'), null).catch((e) => e.status),
+      await t.projects.bring(id, 'new', join(away.clone, 'away.bundle'), []).catch((e) => e.status),
     ).toBe(409);
     expect(git(repo, 'branch', '--list', 'new')).toBe('');
 
     // With no commit on record, any single commit on one that is in the repo will do.
-    expect((await t.projects.bring(id, 'new', handedOver(repo, base).bundle, null)).branch).toBe('new');
+    expect((await t.projects.bring(id, 'new', handedOver(repo, base).bundle, [])).branch).toBe('new');
   });
 
   it('suggests a branch name from a title that the repo does not have yet', async () => {
@@ -412,6 +447,6 @@ describe('projects', () => {
     // Every suggestion can be brought.
     const base = git(repo, 'rev-parse', 'main').trim();
     const name = await t.projects.suggest(id, 'Fix the bug');
-    expect((await t.projects.bring(id, name, handedOver(repo, base).bundle, base)).branch).toBe(name);
+    expect((await t.projects.bring(id, name, handedOver(repo, base).bundle, [base])).branch).toBe(name);
   });
 });

@@ -292,7 +292,7 @@ export function NewThread(props: { project?: Project; home?: boolean; children?:
       {project && (
         <p className="text-sm text-muted-foreground">
           {who} works on a copy of the branch you pick, at its last commit. Files you have not committed are
-          not copied.
+          not copied. Commits you make later reach the copy with your next message.
         </p>
       )}
       {branchError && <p className="text-sm text-destructive">{branchError}</p>}
