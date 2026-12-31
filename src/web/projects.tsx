@@ -1,8 +1,9 @@
 import { Link, useParams } from '@tanstack/react-router';
-import { FolderGit2, Trash2 } from 'lucide-react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { FolderGit2, FolderOpen, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
+import { FolderPicker } from './folders.tsx';
 import { ThreadCard } from './home.tsx';
 import { Empty } from './layout.tsx';
 import { listed } from './sidebar.tsx';
@@ -13,7 +14,7 @@ export function ProjectsPage() {
   const projects = useStore((s) => s.projects);
   const threads = useStore((s) => s.threads);
   const loadProjects = useStore((s) => s.loadProjects);
-  const [path, setPath] = useState('');
+  const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -28,12 +29,9 @@ export function ProjectsPage() {
     }
     setBusy(false);
   };
-  const add = (event: FormEvent) => {
-    event.preventDefault();
-    void run(async () => {
-      await api('POST', '/api/projects', { path: path.trim() });
-      setPath('');
-    });
+  const add = async (path: string) => {
+    await api('POST', '/api/projects', { path });
+    await loadProjects();
   };
 
   return (
@@ -43,24 +41,29 @@ export function ProjectsPage() {
         A git repo on this computer, or a folder that holds several. Work happens on a copy, and your folder
         is never changed.
       </p>
-      <form onSubmit={add} className="mb-2 flex gap-2">
-        <input
-          aria-label="Folder of the git repo"
-          placeholder="/home/you/code/my-repo"
-          className="min-w-0 flex-1 rounded-lg border border-input bg-card/80 px-3 py-2 font-mono text-sm"
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-        />
-        <button type="submit" disabled={busy || !path.trim()} className={primary}>
-          Add project
-        </button>
-      </form>
+      <button
+        type="button"
+        disabled={busy}
+        className={`${primary} mb-2 gap-1.5`}
+        onClick={() => setPicking(true)}
+      >
+        <FolderOpen size={16} aria-hidden />
+        Add project
+      </button>
+      <FolderPicker
+        open={picking}
+        onOpenChange={setPicking}
+        title="Add a project"
+        text="Open the folder of a git repo on this computer. You can also paste its path."
+        action={(name) => `Add ${name}`}
+        onPick={add}
+      />
       {error && <p className="mb-2 text-sm text-destructive">{error}</p>}
       {projects.length === 0 ? (
         <Empty
           icon={FolderGit2}
           title="No projects yet"
-          text="Add a git repo by its folder above. Conversations in it work on a copy, and your folder is never changed."
+          text="Add a git repo by its folder. Conversations in it work on a copy, and your folder is never changed."
         />
       ) : (
         <ul className="mt-4 divide-y overflow-hidden rounded-xl border bg-card/80 shadow-xs">
