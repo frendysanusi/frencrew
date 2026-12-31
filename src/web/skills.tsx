@@ -1,8 +1,9 @@
-import { ExternalLink, Folder, GitBranch, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react';
+import { ExternalLink, Folder, FolderOpen, GitBranch, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { Skill, SkillFolder, SkillScope } from '../shared/types.ts';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
+import { FolderPicker } from './folders.tsx';
 
 const field = 'rounded-md border border-border bg-background px-2 py-1.5 text-sm';
 // What the one box takes, each with an example. `fits`: what was typed is of this kind.
@@ -110,6 +111,7 @@ function SkillRow(props: {
 export function SkillsSection() {
   const [folders, setFolders] = useState<SkillFolder[] | null>(null);
   const [path, setPath] = useState('');
+  const [picking, setPicking] = useState(false);
   const [error, setError] = useState('');
   // What is being saved: 'add', the id of the repo being updated, or another change.
   const [doing, setDoing] = useState('');
@@ -161,7 +163,28 @@ export function SkillsSection() {
           <Plus size={14} aria-hidden />
           {doing === 'add' ? 'Adding…' : 'Add'}
         </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setPicking(true)}
+          title="Pick a folder of skills on this computer"
+          className="flex shrink-0 items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <FolderOpen size={14} aria-hidden />
+          Browse
+        </button>
       </form>
+      <FolderPicker
+        open={picking}
+        onOpenChange={setPicking}
+        title="Add a folder of skills"
+        text="Open a folder on this computer that holds skills: folders with a SKILL.md file."
+        action={(name) => `Add ${name}`}
+        onPick={async (picked) => {
+          await api('POST', '/api/skills', { path: picked });
+          setFolders(await api<SkillFolder[]>('GET', '/api/skills'));
+        }}
+      />
       <ul className="mb-4 flex flex-col gap-1 text-xs text-muted-foreground">
         {FROM.map(({ icon: Icon, label, example, fits }) => (
           <li
