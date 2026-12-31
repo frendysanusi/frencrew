@@ -190,5 +190,8 @@ export type Automation = {
 // `runsLeft`: how many more runs may start today, over all automations.
 export type Automations = { automations: Automation[]; runsLeft: number };
 
+// One git repo of a project: `dir` is where it is inside the project's folder, '' for the folder itself.
+export type ProjectRepo = { dir: string } & Branches;
+
 // A project's local branches. `current` is the one checked out, if any.
 export type Branches = { branches: string[]; current: string | null };

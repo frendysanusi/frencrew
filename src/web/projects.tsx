@@ -38,7 +38,8 @@ export function ProjectsPage() {
     <div className="mx-auto max-w-2xl p-8 max-sm:p-4">
       <h1 className="mb-1 text-2xl font-semibold tracking-tight">Projects</h1>
       <p className="mb-4 text-sm text-muted-foreground">
-        A git repo on this computer. Work happens on a copy, and your folder is never changed.
+        A git repo on this computer, or a folder that holds several. Work happens on a copy, and your folder
+        is never changed.
       </p>
       <button
         type="button"

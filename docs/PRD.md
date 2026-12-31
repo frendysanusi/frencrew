@@ -42,7 +42,7 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 ## Features (MVP)
 
 **Threads**
-1. Register a local git repo as a project.
+1. Register a local git repo as a project, or a folder that holds several: each repo found in it (up to three folders down) is cloned at its place in the workspace, on a branch you pick. Files of the folder that are in no repo are not copied.
 2. A Projects thread clones a branch you pick into its sandbox. Uncommitted and untracked files (such as `.env`) are never included. When the branch gets new commits in your repo, the clone gets them before the thread's next message: an untouched clone moves along, and one with work in it gets them as `origin/<branch>`.
 3. An Assistant thread starts with an empty workspace.
 4. The model picker chooses the CLI. After the first message, only models for that CLI are shown.

@@ -21,7 +21,7 @@ import { listFolders } from '../src/server/folders.ts';
 import { branchName, createProjects } from '../src/server/projects.ts';
 import * as schema from '../src/server/schema.ts';
 import { createApp } from '../src/server/server.ts';
-import type { Branches, FolderListing, Project } from '../src/shared/types.ts';
+import type { Branches, FolderListing, Project, ProjectRepo } from '../src/shared/types.ts';
 
 const TOKEN = 'a'.repeat(64);
 const HOST = '127.0.0.1:7420';
@@ -85,13 +85,59 @@ describe('projects', () => {
     const repo = makeRepo();
     expect((await t.add('relative/path')).status).toBe(400);
     expect((await t.add(join(repo, 'missing'))).body.error).toBe('That folder does not exist.');
-    expect((await t.add(temp('plain'))).body.error).toBe('That folder is not a git repo.');
+    expect((await t.add(temp('plain'))).body.error).toBe(
+      'There is no git repo in that folder or in the folders inside it.',
+    );
     expect((await t.add(join(repo, 'sub'))).body.error).toContain(`Add the repo itself: ${repo}`);
 
     const added = await t.add(`${repo}/`);
     expect(added).toMatchObject({ status: 201, body: { name: basename(repo), path: repo } });
     expect((await t.add(repo)).status).toBe(409);
     expect(await (await t.call('GET', '')).json()).toEqual([added.body]);
+  });
+
+  it('takes a folder of repos as one project, and finds the repos in it', async () => {
+    const t = setup();
+    const folder = temp('folder');
+    const put = (dir: string) => {
+      mkdirSync(join(folder, dir), { recursive: true });
+      renameSync(makeRepo(), join(folder, dir));
+    };
+    put('api');
+    put('web/app');
+    // Not repos of the project: inside another repo, hidden, installed, or too deep.
+    put('api/inner');
+    put('.hidden');
+    put('node_modules/pkg');
+    put('a/b/c/deep');
+    writeFileSync(join(folder, 'notes.txt'), 'loose\n');
+    git(join(folder, 'api'), 'checkout', '-q', 'dev');
+
+    const { status, body } = await t.add(folder);
+    expect(status).toBe(201);
+    const repos = (await (await t.call('GET', `/${body.id}/repos`)).json()) as ProjectRepo[];
+    expect(repos).toEqual([
+      { dir: 'api', branches: ['dev', 'main'], current: 'dev' },
+      { dir: 'web/app', branches: ['dev', 'main'], current: 'main' },
+    ]);
+    // Each repo is read where it is. A place that is not one of them is refused.
+    const first = git(join(folder, 'web/app'), 'rev-parse', 'main').trim();
+    expect(await t.projects.tip(body.id, 'main', 'web/app')).toBe(first);
+    expect((await t.projects.source(body.id, 'dev', 'api')).name).toBe('Dev One');
+    for (const dir of ['', '..', 'api/..', 'api/sub', 'nope', '.hidden']) {
+      await expect(t.projects.source(body.id, 'main', dir)).rejects.toThrow('could not be read');
+    }
+    // A branch name is free only if every repo asked about lacks it.
+    git(join(folder, 'api'), 'branch', 'fix-it');
+    expect(await t.projects.suggest(body.id, 'Fix it', ['api', 'web/app'])).toBe('fix-it-2');
+    expect(await t.projects.suggest(body.id, 'Fix it', ['web/app'])).toBe('fix-it');
+    await expect(t.projects.free(body.id, 'fix-it', 'api')).rejects.toThrow('already exists in api');
+
+    // A repo that is added or goes away later is found, or gone, the next time.
+    renameSync(join(folder, 'api'), join(temp('away'), 'api'));
+    expect(
+      ((await (await t.call('GET', `/${body.id}/repos`)).json()) as ProjectRepo[]).map((r) => r.dir),
+    ).toEqual(['web/app']);
   });
 
   it('lists the folders of a folder, to pick one without typing its path', async () => {
