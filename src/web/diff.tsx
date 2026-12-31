@@ -266,7 +266,14 @@ function FileDiff({ file, threadId, comments }: { file: DiffFile; threadId: stri
 
 // Asks for a branch name and a commit message, and has the work added to the repo under them.
 // `ready`: what is shown below is the work as it is now.
-function Bring(props: { threadId: string; title: string; ready: boolean; onClose: () => void }) {
+// `remote`: the project was cloned from a remote, so the branch is pushed there.
+function Bring(props: {
+  threadId: string;
+  title: string;
+  ready: boolean;
+  remote: boolean;
+  onClose: () => void;
+}) {
   // Both start from a suggestion: a name the repo does not have, and what the agent wrote on its commits.
   const [branch, setBranch] = useState('');
   const [message, setMessage] = useState('');
@@ -285,15 +292,25 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [made, setMade] = useState('');
+  // In a project that is a folder of repos: the repos that got the branch.
+  const [dirs, setDirs] = useState<string[]>([]);
+  // Where a pull request for a pushed branch is opened.
+  const [url, setUrl] = useState('');
   const create = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     try {
-      const done = await api<{ branch: string }>('POST', `/api/threads/${props.threadId}/bring`, {
-        branch,
-        message,
-      });
+      const done = await api<{ branch: string; dirs?: string[]; url?: string }>(
+        'POST',
+        `/api/threads/${props.threadId}/bring`,
+        {
+          branch,
+          message,
+        },
+      );
       setMade(done.branch);
+      setDirs(done.dirs ?? []);
+      setUrl(done.url ?? '');
       setError('');
     } catch (e) {
       setError((e as Error).message);
@@ -304,13 +321,31 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
   const body = made ? (
     <div className="flex flex-col gap-3 text-sm">
       <p>
-        Branch <code className="rounded bg-muted px-1 font-mono text-xs">{made}</code> is in your repo, with
-        these changes as one commit. Nothing else there was touched.
+        Branch <code className="rounded bg-muted px-1 font-mono text-xs">{made}</code> is in{' '}
+        {props.remote
+          ? 'the remote repo'
+          : dirs.length
+            ? `the repos that changed (${dirs.join(', ')})`
+            : 'your repo'}
+        , with these changes as one commit{dirs.length > 1 ? ' in each' : ''}. Nothing else there was touched.
       </p>
-      <p className="text-muted-foreground">
-        To use it:{' '}
-        <code className="rounded bg-muted px-1 font-mono text-xs">git switch {shellWord(made)}</code>
-      </p>
+      {props.remote ? (
+        url && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+            className="text-primary underline-offset-4 hover:underline"
+          >
+            Open a pull request
+          </a>
+        )
+      ) : (
+        <p className="text-muted-foreground">
+          To use it:{' '}
+          <code className="rounded bg-muted px-1 font-mono text-xs">git switch {shellWord(made)}</code>
+        </p>
+      )}
       <Button type="button" className="cursor-pointer self-end" onClick={props.onClose}>
         Done
       </Button>
@@ -359,7 +394,7 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
           title={props.ready ? undefined : 'Wait until the changes are up to date.'}
         >
           {busy && <LoaderCircle className="animate-spin" aria-hidden />}
-          Create branch
+          {props.remote ? 'Push branch' : 'Create branch'}
         </Button>
       </div>
     </form>
@@ -368,11 +403,20 @@ function Bring(props: { threadId: string; title: string; ready: boolean; onClose
     <Dialog open onOpenChange={(open) => !open && !busy && props.onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{made ? 'Branch created' : 'Bring to my repo'}</DialogTitle>
+          <DialogTitle>
+            {made
+              ? props.remote
+                ? 'Branch pushed'
+                : 'Branch created'
+              : props.remote
+                ? 'Push a branch'
+                : 'Bring to my repo'}
+          </DialogTitle>
           {!made && (
             <DialogDescription>
-              Adds a new branch to your repo holding these changes as one commit. Your files, your checked-out
-              branch and your other branches are not touched.
+              {props.remote
+                ? 'Pushes a new branch holding these changes as one commit. No other branch is touched.'
+                : 'Adds a new branch to your repo holding these changes as one commit. Your files, your checked-out branch and your other branches are not touched.'}
             </DialogDescription>
           )}
         </DialogHeader>
@@ -391,6 +435,8 @@ export function DiffPanel(props: {
   title: string;
   // What the CLI of this conversation is called.
   who: string;
+  // The project was cloned from a remote.
+  remote?: boolean;
   working: boolean;
   terminal: boolean;
   onClose: () => void;
@@ -516,11 +562,13 @@ export function DiffPanel(props: {
                 ? 'Close the terminal first.'
                 : files.length === 0
                   ? 'There are no changes to bring.'
-                  : 'Add these changes to your repo as a new branch'
+                  : props.remote
+                    ? 'Push these changes to the remote as a new branch'
+                    : 'Add these changes to your repo as a new branch'
           }
         >
           <GitBranchPlus aria-hidden />
-          Bring to my repo
+          {props.remote ? 'Push branch' : 'Bring to my repo'}
         </Button>
         <Button
           type="button"
@@ -587,6 +635,7 @@ export function DiffPanel(props: {
             threadId={threadId}
             title={props.title}
             ready={fresh && !working && !terminal && !loading}
+            remote={!!props.remote}
             onClose={() => setBringing(false)}
           />
         )}

@@ -30,6 +30,9 @@ export type SandboxVersions = {
 
 export type SignInStart = { url: string; code?: string };
 
+// The GitHub plugin. `connected`: frencrew has a GitHub sign-in of its own.
+export type GitHubStatus = { connected: boolean; signingIn?: 'waiting' | 'done' | 'failed' };
+
 export type Thread = {
   // Which CLI runs the conversation.
   harness: Cli;
@@ -156,7 +159,8 @@ export type SkillFolder = {
   error?: string;
 };
 
-export type Project = { id: string; name: string; path: string };
+// `remote`: the repo it was cloned from, when it is not a folder of this computer.
+export type Project = { id: string; name: string; path: string; remote?: string };
 
 // The folders inside the folder `path` of this computer. `repo`: it holds a git repo.
 // `parent` is null at the top.
@@ -189,6 +193,9 @@ export type Automation = {
 
 // `runsLeft`: how many more runs may start today, over all automations.
 export type Automations = { automations: Automation[]; runsLeft: number };
+
+// One git repo of a project: `dir` is where it is inside the project's folder, '' for the folder itself.
+export type ProjectRepo = { dir: string } & Branches;
 
 // A project's local branches. `current` is the one checked out, if any.
 export type Branches = { branches: string[]; current: string | null };

@@ -129,6 +129,13 @@ function fakeSandboxes(
     stuck?: string;
     slowSeed?: boolean;
     slowAttach?: boolean;
+    // The project was cloned from a remote, so its branches are pushed there.
+    remote?: boolean;
+    // The project's repos, when it is not the one repo with the branch `main`.
+    repos?: { dir: string; branches: string[]; current: string | null }[];
+    // Where the project's branch is in the user's repo now, and what bringing a copy up to date finds.
+    tip?: string;
+    sync?: 'forwarded' | 'adopted' | 'fetched' | Error;
     // How reading a thread's changes ends: 0 with a diff, or the helper's exit code.
     diffStatus?: number;
     diffMs?: number;
@@ -208,8 +215,25 @@ function fakeSandboxes(
       await new Promise<void>((exit) => exits.set(helper, exit));
       throw new Error('the helper was removed');
     },
-    diff: async (workspace: string, base: string | null, branch: string) => {
-      log.push(`diff ${workspace} ${base} ${branch}`);
+    sync: async (
+      name: string,
+      workspace: string,
+      _bundle: unknown,
+      repo: { branch: string; prev: string },
+    ) => {
+      log.push(`sync ${name} ${workspace} ${repo.branch} from ${repo.prev}`);
+      if (opts.sync instanceof Error) throw opts.sync;
+      return opts.sync ?? 'fetched';
+    },
+    diff: async (
+      workspace: string,
+      base: string | null,
+      branch: string,
+      _limit: number,
+      next?: string,
+      dir = '',
+    ) => {
+      log.push(`diff ${workspace} ${base} ${branch}${next ? ` next ${next}` : ''}${dir ? ` in ${dir}` : ''}`);
       if (opts.diffMs) await delay(opts.diffMs);
       log.push('diff read');
       const output =
@@ -386,8 +410,9 @@ function setup(
     skills: (projectId) => [{ name: projectId ? 'company' : 'personal', path: `/skills/${projectId}` }],
     // One repo with one branch, `main`.
     projects: {
-      source: async (_id: string, branch: string) => {
-        if (branch !== 'main') throw new ProjectError(400, 'That branch is not in the repo.');
+      source: async (_id: string, branch: string, dir = '') => {
+        const has = fake.opts.repos?.find((repo) => repo.dir === dir)?.branches ?? ['main'];
+        if (!has.includes(branch)) throw new ProjectError(400, 'That branch is not in the repo.');
         return {
           bundle: () => Readable.from([]),
           format: 'sha1',
@@ -396,10 +421,25 @@ function setup(
         };
       },
       identity: async () => ({ name: 'Dev One', email: 'dev@example.com' }),
-      suggest: async (_id: string, title: string) => `free-${title.length}`,
-      bring: async (_id: string, name: unknown, bundle: string, base: string | null) => {
+      repos: async () => fake.opts.repos ?? [{ dir: '', branches: ['main'], current: 'main' }],
+      free: async (_id: string, name: unknown) => {
         if (name === 'main') throw new ProjectError(409, 'That branch already exists. Pick another name.');
-        brought.push({ name, base, packed: readFileSync(bundle, 'utf8') });
+        return { path: '/repo', name: String(name), ref: `refs/heads/${name}` };
+      },
+      publish: async (_id: string, name: string) =>
+        fake.opts.remote ? { url: `https://example.com/${name}` } : null,
+      tip: async () => fake.opts.tip ?? 'c0ffee',
+      since: async () => () => Readable.from([]),
+      suggest: async (_id: string, title: string) => `free-${title.length}`,
+      bring: async (_id: string, name: unknown, bundle: string, bases: string[], dir = '') => {
+        if (name === 'main') throw new ProjectError(409, 'That branch already exists. Pick another name.');
+        brought.push({
+          name,
+          base: bases[0],
+          bases,
+          packed: readFileSync(bundle, 'utf8'),
+          ...(dir && { dir }),
+        });
         return { branch: String(name), commit: 'beef' };
       },
     },
@@ -970,6 +1010,7 @@ describe('threads API', () => {
       workspace: `test-thread-${id}-work`,
       branch: 'main',
       work: `fc/${id.slice(0, 8)}`,
+      dir: '',
       format: 'sha1',
       name: 'Dev One',
       email: 'dev@example.com',
@@ -1111,6 +1152,125 @@ describe('threads API', () => {
     await t.until(() => t.waiting() === 0);
   });
 
+  it("gives a project thread's copy the commits its branch got in the repo since", async () => {
+    const t = setup();
+    t.db.db.insert(projects).values({ id: 'p1', name: 'repo', path: '/repo' }).run();
+    const body = { text: 'hi', model: 'haiku', approvals: 'full', projectId: 'p1', branch: 'main' };
+    const { id } = (await (await t.call('POST', '', body)).json()) as { id: string };
+    await t.settled(id);
+    const synced = () =>
+      t.log.filter((line) => line.startsWith('sync test-thread-') && line.includes(' from '));
+    const prompt = () =>
+      JSON.stringify(t.calls.findLast((c) => c.method === 'session/prompt')?.params.prompt);
+    // Nothing moved: nothing is copied, and nothing is said.
+    expect(synced()).toEqual([]);
+    expect(prompt()).not.toContain('frencrew:');
+
+    // The agent has work of its own: only its note of the branch moves, and it is told.
+    t.opts.tip = 'beef000111';
+    await t.call('POST', `/${id}/messages`, { text: 'more' });
+    const { items } = await t.settled(id);
+    expect(synced()).toEqual([`sync test-thread-${id}-sync test-thread-${id}-work main from c0ffee`]);
+    expect(prompt()).toContain('origin/main in this workspace now points at them, beef000');
+    expect(items.findLast((i) => i.kind === 'notice')).toMatchObject({
+      text: expect.stringContaining('main moved in your repo to beef000'),
+    });
+    // The changes are still measured from where the thread started, until the work builds on the new commit.
+    await t.call('GET', `/${id}/diff`);
+    expect(t.log.at(-2)).toBe(`diff test-thread-${id}-work c0ffee main next beef000111`);
+    // Once: the same commit is not copied again.
+    await t.call('POST', `/${id}/messages`, { text: 'again' });
+    await t.settled(id);
+    expect(synced()).toHaveLength(1);
+    expect(prompt()).not.toContain('frencrew:');
+
+    // The work was built on that commit by the time the branch moves again: it is the new start.
+    t.opts.tip = 'cafe222333';
+    t.opts.sync = 'adopted';
+    await t.call('POST', `/${id}/messages`, { text: 'and again' });
+    await t.settled(id);
+    expect(synced().at(-1)).toContain('from beef000111');
+    await t.call('GET', `/${id}/diff`);
+    expect(t.log.at(-2)).toBe(`diff test-thread-${id}-work beef000111 main next cafe222333`);
+    // Work brought to the repo may sit on either.
+    await t.call('POST', `/${id}/bring`, { branch: 'x', message: 'm' });
+    expect(t.brought).toMatchObject([{ bases: ['beef000111', 'cafe222333'] }]);
+
+    // An untouched workspace moves along, and its changes are measured from the new commit.
+    t.opts.tip = 'dead444555';
+    t.opts.sync = 'forwarded';
+    await t.call('POST', `/${id}/messages`, { text: 'once more' });
+    await t.settled(id);
+    expect(prompt()).toContain('was moved along');
+    await t.call('GET', `/${id}/diff`);
+    expect(t.log.at(-2)).toBe(`diff test-thread-${id}-work dead444555 main next dead444555`);
+
+    // A copy that cannot be brought up to date does not fail the turn.
+    t.opts.tip = 'f00d666777';
+    t.opts.sync = new Error('docker said no');
+    await t.call('POST', `/${id}/messages`, { text: 'last' });
+    expect((await t.settled(id)).thread.status).toBe('done');
+  });
+
+  it('works in a folder of repos: each is cloned at its place, and gets its own branch back', async () => {
+    const fake = fakeSandboxes({
+      repos: [
+        { dir: 'api', branches: ['dev', 'main'], current: 'dev' },
+        { dir: 'empty', branches: [], current: null },
+        { dir: 'web/app', branches: ['main'], current: null },
+      ],
+    });
+    const t = setup(fake);
+    t.db.db.insert(projects).values({ id: 'p1', name: 'work', path: '/work' }).run();
+    const start = (more: object) =>
+      t.call('POST', '', { text: 'hi', model: 'haiku', approvals: 'full', projectId: 'p1', ...more });
+    expect((await start({ branches: { api: 7 } })).status).toBe(400);
+    expect((await start({ branches: [] })).status).toBe(400);
+
+    // Without a pick: what each repo has checked out, or its first branch. A repo with no commit is left out.
+    const thread = (await (await start({})).json()) as { id: string; branch: string | null };
+    await t.settled(thread.id);
+    expect(thread.branch).toBeNull();
+    expect(t.seeds).toMatchObject([
+      { dir: 'api', branch: 'dev' },
+      { dir: 'web/app', branch: 'main' },
+    ]);
+    // One branch for all goes to the repos that have it, and a pick for one repo wins.
+    t.seeds.length = 0;
+    const picked = (await (await start({ branch: 'main', branches: { 'web/app': 'main' } })).json()) as {
+      id: string;
+    };
+    await t.settled(picked.id);
+    expect(t.seeds).toMatchObject([
+      { dir: 'api', branch: 'main' },
+      { dir: 'web/app', branch: 'main' },
+    ]);
+
+    // The changes of every repo, each file at its place in the workspace.
+    const diff = (await (await t.call('GET', `/${thread.id}/diff`)).json()) as { files: { path: string }[] };
+    expect(diff.files.map((f) => f.path)).toEqual(['api/a.txt', 'web/app/a.txt']);
+    expect(
+      t.log.filter((line) => line.startsWith('diff test-')).map((line) => line.split(' in ')[1]),
+    ).toEqual(['api', 'web/app']);
+
+    // Every repo that changed gets the branch.
+    const res = await t.call('POST', `/${thread.id}/bring`, { branch: 'feature/x', message: 'Add things' });
+    expect(await res.json()).toEqual({ branch: 'feature/x', commit: 'beef', dirs: ['api', 'web/app'] });
+    expect(t.brought).toMatchObject([
+      { name: 'feature/x', dir: 'api' },
+      { name: 'feature/x', dir: 'web/app' },
+    ]);
+    // A project cloned from a remote has the branch pushed, and says where a pull request is opened.
+    t.opts.remote = true;
+    const pushed = await t.call('POST', `/${thread.id}/bring`, { branch: 'feature/y', message: 'm' });
+    expect(await pushed.json()).toMatchObject({ pushed: true, url: 'https://example.com/feature/y' });
+    t.opts.remote = false;
+    // A name that is taken in one of them: no repo gets a branch.
+    t.brought.length = 0;
+    expect((await t.call('POST', `/${thread.id}/bring`, { branch: 'main', message: 'm' })).status).toBe(409);
+    expect(t.brought).toEqual([]);
+  });
+
   it("shows a project thread's changes since the commit its clone started from", async () => {
     const t = setup();
     t.db.db.insert(projects).values({ id: 'p1', name: 'repo', path: '/repo' }).run();
@@ -1187,6 +1347,7 @@ describe('threads API', () => {
       {
         name: 'feature/x',
         base: 'c0ffee',
+        bases: ['c0ffee'],
         packed: `test-thread-${id}-work c0ffee Dev One <dev@example.com> Add things\n\nAnd more.`,
       },
     ]);

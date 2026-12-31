@@ -48,8 +48,8 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 ## Features (MVP)
 
 **Threads**
-1. Register a local git repo as a project.
-2. A Projects thread clones a branch you pick into its sandbox. Uncommitted and untracked files (such as `.env`) are never included.
+1. Register a local git repo as a project, or a folder that holds several: each repo found in it (up to three folders down) is cloned at its place in the workspace, on a branch you pick. Files of the folder that are in no repo are not copied. A repo on GitHub (or any git host) can be a project without a folder of yours: frencrew keeps its own clone, fetches it before each message, and pushes the branch you bring back. Git on the host does that with your sign-in, which never enters a sandbox.
+2. A Projects thread clones a branch you pick into its sandbox. Uncommitted and untracked files (such as `.env`) are never included. When the branch gets new commits in your repo, the clone gets them before the thread's next message: an untouched clone moves along, and one with work in it gets them as `origin/<branch>`.
 3. An Assistant thread starts with an empty workspace.
 4. The model picker chooses the CLI. After the first message, only models for that CLI are shown.
 5. Answers stream in as they're written.
@@ -113,6 +113,7 @@ Threads never see each other's files or sessions.
 
 **Sandbox**
 - Every AI call runs in a sandbox. There is no "run on host" option: it wouldn't save memory and it would break isolation.
+- A project is cloned into the sandbox, never mounted. A mounted repo would let an agent's mistake delete work you have not committed, read files git ignores (`.env`), and write git hooks or config that later run on the host. Instructions to the agent lower the odds of that and cannot rule it out; a copy can.
 - One container per thread. It stops after 10 minutes idle. At most 3 run at once: a new one takes the place of an idle one, and waits only when all 3 are working.
 - Only these are mounted: the thread's workspace, the thread's CLI session data, the CLI login file and the skills (read-only). Never your home folder, `~/.ssh`, the Docker socket or other workspaces.
 - Runs as a non-root user. A sandbox may use up to half of Docker's memory and CPUs (at least 2 GB and 2 CPUs) and 4096 processes, so builds and test runs behave as they do outside it.
@@ -121,6 +122,7 @@ Threads never see each other's files or sessions.
 **Credentials**
 - Claude and ChatGPT logins: you sign in through the official CLI, run inside a sandbox. The login is stored in a private Docker volume, and frencrew never reads it.
 - Free-provider API keys: kept in `~/.frencrew/secrets` (`chmod 600`) and passed only to the process that needs them.
+- GitHub (a plugin, optional): you sign in through GitHub's own CLI, run inside a sandbox, and the login is stored in a Docker volume of its own that no conversation's sandbox is given. frencrew reads its token only to hand it to git on the host for one clone, fetch or push, and keeps it in memory. Without the plugin, git on the host signs in as it does for you.
 - Never stored in the database, logs or browser.
 
 **Performance (same as the bare CLI)**

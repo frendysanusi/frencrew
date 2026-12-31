@@ -18,10 +18,10 @@ import { describe, expect, it } from 'vitest';
 import { COOKIE } from '../src/server/auth.ts';
 import { openDb } from '../src/server/db.ts';
 import { listFolders } from '../src/server/folders.ts';
-import { branchName, createProjects } from '../src/server/projects.ts';
+import { branchName, createProjects, remoteOf } from '../src/server/projects.ts';
 import * as schema from '../src/server/schema.ts';
 import { createApp } from '../src/server/server.ts';
-import type { Branches, FolderListing, Project } from '../src/shared/types.ts';
+import type { Branches, FolderListing, Project, ProjectRepo } from '../src/shared/types.ts';
 
 const TOKEN = 'a'.repeat(64);
 const HOST = '127.0.0.1:7420';
@@ -62,9 +62,20 @@ function fingerprint(dir: string) {
   return hash.digest('hex');
 }
 
-function setup() {
+// Stands in for a git host: `https://git.test/<name>` is the bare repo of that name in `remotes`.
+function setup(remotes = temp('remotes')) {
   const { db } = openDb(temp('projects'));
-  const projects = createProjects(db);
+  const clones = temp('clones');
+  const projects = createProjects(db, {
+    clones,
+    freshMs: 0,
+    env: {
+      GIT_ALLOW_PROTOCOL: 'file:https',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.${remotes}/.insteadOf`,
+      GIT_CONFIG_VALUE_0: 'https://git.test/',
+    },
+  });
   const app = createApp(TOKEN, null, undefined, undefined, projects);
   const call = (method: string, path: string, body?: unknown) =>
     app.request(`http://${HOST}/api/projects${path}`, {
@@ -76,7 +87,7 @@ function setup() {
     const res = await call('POST', '', { path });
     return { status: res.status, body: (await res.json()) as Project & { error?: string } };
   };
-  return { db, projects, call, add };
+  return { db, projects, call, add, remotes, clones };
 }
 
 describe('projects', () => {
@@ -85,13 +96,137 @@ describe('projects', () => {
     const repo = makeRepo();
     expect((await t.add('relative/path')).status).toBe(400);
     expect((await t.add(join(repo, 'missing'))).body.error).toBe('That folder does not exist.');
-    expect((await t.add(temp('plain'))).body.error).toBe('That folder is not a git repo.');
+    expect((await t.add(temp('plain'))).body.error).toBe(
+      'There is no git repo in that folder or in the folders inside it.',
+    );
     expect((await t.add(join(repo, 'sub'))).body.error).toContain(`Add the repo itself: ${repo}`);
 
     const added = await t.add(`${repo}/`);
     expect(added).toMatchObject({ status: 201, body: { name: basename(repo), path: repo } });
     expect((await t.add(repo)).status).toBe(409);
     expect(await (await t.call('GET', '')).json()).toEqual([added.body]);
+  });
+
+  it('takes a folder of repos as one project, and finds the repos in it', async () => {
+    const t = setup();
+    const folder = temp('folder');
+    const put = (dir: string) => {
+      mkdirSync(join(folder, dir), { recursive: true });
+      renameSync(makeRepo(), join(folder, dir));
+    };
+    put('api');
+    put('web/app');
+    // Not repos of the project: inside another repo, hidden, installed, or too deep.
+    put('api/inner');
+    put('.hidden');
+    put('node_modules/pkg');
+    put('a/b/c/deep');
+    writeFileSync(join(folder, 'notes.txt'), 'loose\n');
+    git(join(folder, 'api'), 'checkout', '-q', 'dev');
+
+    const { status, body } = await t.add(folder);
+    expect(status).toBe(201);
+    const repos = (await (await t.call('GET', `/${body.id}/repos`)).json()) as ProjectRepo[];
+    expect(repos).toEqual([
+      { dir: 'api', branches: ['dev', 'main'], current: 'dev' },
+      { dir: 'web/app', branches: ['dev', 'main'], current: 'main' },
+    ]);
+    // Each repo is read where it is. A place that is not one of them is refused.
+    const first = git(join(folder, 'web/app'), 'rev-parse', 'main').trim();
+    expect(await t.projects.tip(body.id, 'main', 'web/app')).toBe(first);
+    expect((await t.projects.source(body.id, 'dev', 'api')).name).toBe('Dev One');
+    for (const dir of ['', '..', 'api/..', 'api/sub', 'nope', '.hidden']) {
+      await expect(t.projects.source(body.id, 'main', dir)).rejects.toThrow('could not be read');
+    }
+    // A branch name is free only if every repo asked about lacks it.
+    git(join(folder, 'api'), 'branch', 'fix-it');
+    expect(await t.projects.suggest(body.id, 'Fix it', ['api', 'web/app'])).toBe('fix-it-2');
+    expect(await t.projects.suggest(body.id, 'Fix it', ['web/app'])).toBe('fix-it');
+    await expect(t.projects.free(body.id, 'fix-it', 'api')).rejects.toThrow('already exists in api');
+
+    // A repo that is added or goes away later is found, or gone, the next time.
+    renameSync(join(folder, 'api'), join(temp('away'), 'api'));
+    expect(
+      ((await (await t.call('GET', `/${body.id}/repos`)).json()) as ProjectRepo[]).map((r) => r.dir),
+    ).toEqual(['web/app']);
+  });
+
+  it('reads a repo to clone as owner/repo or a git address, and nothing else', () => {
+    expect(remoteOf(' acme/app ')).toEqual({
+      url: 'https://github.com/acme/app.git',
+      name: 'app',
+      page: 'https://github.com/acme/app',
+    });
+    expect(remoteOf('https://github.com/acme/app.git/')?.page).toBe('https://github.com/acme/app');
+    expect(remoteOf('git@gitlab.com:team/sub/app.git')).toMatchObject({
+      url: 'git@gitlab.com:team/sub/app.git',
+      name: 'app',
+      page: 'https://gitlab.com/team/sub/app',
+    });
+    expect(remoteOf('ssh://git@host.example/x/y')?.name).toBe('y');
+    for (const bad of [
+      '',
+      'app',
+      '/home/me/app',
+      'file:///repo',
+      'ext::sh -c id',
+      '--upload-pack=x/y',
+      'http://a/b',
+    ]) {
+      expect(remoteOf(bad)).toBeNull();
+    }
+  });
+
+  it('clones a remote repo, follows it, and pushes the branches brought to it', async () => {
+    const t = setup();
+    const origin = join(t.remotes, 'team', 'app.git');
+    const work = makeRepo();
+    execFileSync('git', ['clone', '-q', '--bare', work, origin]);
+    const clone = async (repo: unknown) => {
+      const res = await t.call('POST', '', { repo });
+      return { status: res.status, body: (await res.json()) as Project & { error?: string } };
+    };
+    expect((await clone('not a repo')).status).toBe(400);
+    expect((await clone('https://git.test/team/missing.git')).body.error).toContain('could not be cloned');
+    expect(readdirSync(t.clones)).toEqual([]);
+
+    const { status, body } = await clone('https://git.test/team/app.git');
+    expect(status).toBe(201);
+    expect(body).toMatchObject({ name: 'app', remote: 'https://git.test/team/app.git' });
+    expect((await clone('https://git.test/team/app.git')).status).toBe(409);
+    // Its branches are the remote's, and only committed work came along.
+    expect(await t.projects.repos(body.id)).toEqual([
+      { dir: '', branches: ['dev', 'main'], current: 'main' },
+    ]);
+    const first = git(origin, 'rev-parse', 'main').trim();
+    expect(await t.projects.tip(body.id, 'main')).toBe(first);
+
+    // A commit pushed to the remote by someone else is there the next time it is asked.
+    git(work, 'commit', '-q', '--allow-empty', '-m', 'theirs');
+    git(work, 'push', '-q', origin, 'main');
+    const second = git(origin, 'rev-parse', 'main').trim();
+    expect(second).not.toBe(first);
+    expect(await t.projects.tip(body.id, 'main')).toBe(second);
+
+    // Work brought to the project goes to the remote as a branch.
+    const { bundle, commit } = handedOver(body.path, second);
+    await t.projects.bring(body.id, 'feature/x', bundle, [second]);
+    expect(await t.projects.publish(body.id, 'feature/x')).toEqual({ url: null });
+    expect(git(origin, 'rev-parse', 'feature/x').trim()).toBe(commit);
+    expect(git(origin, 'rev-parse', 'main').trim()).toBe(second);
+
+    // A branch that cannot be pushed is taken back, so the same name can be tried again.
+    renameSync(origin, `${origin}.away`);
+    await t.projects.bring(body.id, 'feature/y', handedOver(body.path, second).bundle, [second]);
+    await expect(t.projects.publish(body.id, 'feature/y')).rejects.toThrow('could not be pushed');
+    expect((await t.projects.repos(body.id))[0]?.branches).not.toContain('feature/y');
+
+    // A project that is a folder has nothing to push to.
+    const local = await t.add(makeRepo());
+    expect(await t.projects.publish(local.body.id, 'main')).toBeNull();
+    // Removing the project removes frencrew's clone.
+    expect((await t.call('DELETE', `/${body.id}`)).status).toBe(204);
+    expect(readdirSync(t.clones)).toEqual([]);
   });
 
   it('lists the folders of a folder, to pick one without typing its path', async () => {
@@ -152,6 +287,38 @@ describe('projects', () => {
     expect(readdirSync(clone).sort()).toEqual(['.git', 'kept.txt']);
     expect(readFileSync(join(clone, 'kept.txt'), 'utf8')).toBe('committed\n');
     await expect(t.projects.source(body.id, 'nope')).rejects.toThrow('That branch is not in the repo.');
+  });
+
+  it('says where a branch is now, and hands over only the commits a copy lacks', async () => {
+    const t = setup();
+    const repo = makeRepo();
+    const { body } = await t.add(repo);
+    const first = git(repo, 'rev-parse', 'main').trim();
+    expect(await t.projects.tip(body.id, 'main')).toBe(first);
+    expect(await t.projects.tip(body.id, 'nope')).toBeNull();
+
+    const clone = join(temp('clone'), 'out');
+    const file = join(temp('bundle'), 'repo.bundle');
+    writeFileSync(file, await buffer((await t.projects.source(body.id, 'main')).bundle()));
+    execFileSync('git', ['clone', '-q', '-b', 'main', file, clone]);
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'second');
+    const second = git(repo, 'rev-parse', 'main').trim();
+    expect(await t.projects.tip(body.id, 'main')).toBe(second);
+    const more = join(temp('bundle'), 'more.bundle');
+    writeFileSync(more, await buffer((await t.projects.since(body.id, 'main', first))()));
+    // It builds on the commit the copy has, and holds nothing older.
+    expect(git(clone, 'bundle', 'verify', more)).toContain('requires this ref');
+    git(clone, 'fetch', '-q', more, '+refs/heads/main:refs/remotes/origin/main');
+    expect(git(clone, 'rev-parse', 'origin/main').trim()).toBe(second);
+
+    // A branch that was rewritten no longer builds on what the copy has: then all of it comes.
+    git(repo, 'checkout', '-q', '--orphan', 'fresh');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'rewritten');
+    git(repo, 'branch', '-f', 'main', 'fresh');
+    const whole = join(temp('bundle'), 'whole.bundle');
+    writeFileSync(whole, await buffer((await t.projects.since(body.id, 'main', second))()));
+    git(clone, 'fetch', '-q', whole, '+refs/heads/main:refs/remotes/origin/main');
+    expect(git(clone, 'log', '--format=%s', 'origin/main').trim()).toBe('rewritten');
   });
 
   it('leaves the repo on disk exactly as it was', async () => {
@@ -286,7 +453,10 @@ describe('projects', () => {
     const index = statSync(join(repo, '.git', 'index')).mtimeMs;
     const { bundle, commit } = handedOver(repo, base);
 
-    expect(await t.projects.bring(id, ' feature/x ', bundle, base)).toEqual({ branch: 'feature/x', commit });
+    expect(await t.projects.bring(id, ' feature/x ', bundle, [base])).toEqual({
+      branch: 'feature/x',
+      commit,
+    });
     expect(statSync(join(repo, '.git', 'index')).mtimeMs).toBe(index);
     expect(git(repo, 'rev-parse', 'feature/x').trim()).toBe(commit);
     expect(git(repo, 'show', 'feature/x:made.txt')).toBe('by the agent\n');
@@ -299,7 +469,7 @@ describe('projects', () => {
 
     // A name that is taken is never moved, also not forward.
     const refused = async (name: unknown, status: number) =>
-      expect(await t.projects.bring(id, name, bundle, base).catch((e) => e.status)).toBe(status);
+      expect(await t.projects.bring(id, name, bundle, [base]).catch((e) => e.status)).toBe(status);
     await refused('feature/x', 409);
     await refused('main', 409);
     expect(git(repo, 'rev-parse', 'main').trim()).toBe(base);
@@ -342,7 +512,7 @@ describe('projects', () => {
     const later = git(repo, 'rev-parse', 'main').trim();
     const failed = async (bundle: string, from: string | null) =>
       expect(
-        await t.projects.bring(id, 'new', bundle, from).then(
+        await t.projects.bring(id, 'new', bundle, from ? [from] : []).then(
           () => 'created',
           () => 'refused',
         ),
@@ -380,12 +550,12 @@ describe('projects', () => {
       git(clone, 'bundle', 'create', '-q', join(clone, 'away.bundle'), 'refs/heads/out', `^${root}`);
     });
     expect(
-      await t.projects.bring(id, 'new', join(away.clone, 'away.bundle'), null).catch((e) => e.status),
+      await t.projects.bring(id, 'new', join(away.clone, 'away.bundle'), []).catch((e) => e.status),
     ).toBe(409);
     expect(git(repo, 'branch', '--list', 'new')).toBe('');
 
     // With no commit on record, any single commit on one that is in the repo will do.
-    expect((await t.projects.bring(id, 'new', handedOver(repo, base).bundle, null)).branch).toBe('new');
+    expect((await t.projects.bring(id, 'new', handedOver(repo, base).bundle, [])).branch).toBe('new');
   });
 
   it('suggests a branch name from a title that the repo does not have yet', async () => {
@@ -412,6 +582,6 @@ describe('projects', () => {
     // Every suggestion can be brought.
     const base = git(repo, 'rev-parse', 'main').trim();
     const name = await t.projects.suggest(id, 'Fix the bug');
-    expect((await t.projects.bring(id, name, handedOver(repo, base).bundle, base)).branch).toBe(name);
+    expect((await t.projects.bring(id, name, handedOver(repo, base).bundle, [base])).branch).toBe(name);
   });
 });

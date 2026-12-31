@@ -9,6 +9,9 @@ export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   path: text('path').notNull().unique(),
+  // Where the repo was cloned from, for a project that is not a folder of the user's: then `path`
+  // is frencrew's own clone of it.
+  remote: text('remote'),
   createdAt: createdAt(),
 });
 
@@ -89,15 +92,33 @@ export const threads = sqliteTable('threads', {
   archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
   // The CLI's own session id, used to resume.
   sessionId: text('session_id'),
-  // The project branch the thread's clone started from. Null outside Projects.
+  // The project branch the thread's clone started from. Null outside Projects, and in a project
+  // that is a folder of several repos: `thread_repos` has each one's.
   branch: text('branch'),
-  // The commit that branch was at when the clone was made: what the thread's changes are measured from.
-  baseCommit: text('base_commit'),
   createdAt: createdAt(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// The repos cloned into a project thread's workspace. `dir`: where the repo is inside the project's
+// folder and inside the workspace, '' when the project's folder is the repo.
+export const threadRepos = sqliteTable(
+  'thread_repos',
+  {
+    threadId: text('thread_id')
+      .notNull()
+      .references(() => threads.id, { onDelete: 'cascade' }),
+    dir: text('dir').notNull(),
+    // The branch the clone started from.
+    branch: text('branch').notNull(),
+    // The commit that branch was at when the clone was made: what the thread's changes are measured from.
+    baseCommit: text('base_commit'),
+    // The newest commit of that branch the clone was given since, once the branch moved in the repo.
+    syncedCommit: text('synced_commit'),
+  },
+  (t) => [primaryKey({ columns: [t.threadId, t.dir] })],
+);
 
 // Append-only timeline log. `seq` only goes up within a thread.
 export const events = sqliteTable(

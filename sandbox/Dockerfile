@@ -1,7 +1,7 @@
 FROM node:24-bookworm-slim
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl git iptables procps ripgrep tini tmux \
+  && apt-get install -y --no-install-recommends ca-certificates curl gh git iptables procps ripgrep tini tmux \
   && rm -rf /var/lib/apt/lists/*
 
 # What an agent reaches for on a developer's own machine: nothing can be installed system-wide once
