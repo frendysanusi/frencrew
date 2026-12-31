@@ -11,6 +11,7 @@ import { ensureHome, guard, loadToken, login } from './auth.ts';
 import { type Automations, automationRoutes, createAutomations } from './automations.ts';
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
+import { folderRoutes } from './folders.ts';
 import { createGitHub, type GitHub, gitHubRoutes } from './github.ts';
 import { createProjects, type Projects, projectRoutes } from './projects.ts';
 import { createSandboxes, type Sandboxes, SKILLS_DIR } from './sandbox.ts';
@@ -40,6 +41,7 @@ export function createApp(
   if (signIn) app.route('/api/signin', signInRoutes(signIn));
   if (threads) app.route('/api/threads', threadRoutes(threads));
   if (projects) app.route('/api/projects', projectRoutes(projects));
+  app.route('/api/folders', folderRoutes());
   if (skills) app.route('/api/skills', skillRoutes(skills));
   if (automations) app.route('/api/automations', automationRoutes(automations));
   // Another image may offer other models, like another login does.
