@@ -30,6 +30,30 @@ export type SandboxVersions = {
 
 export type SignInStart = { url: string; code?: string };
 
+// One part of the sandbox image and what it weighs. `tool`: one that can be left out, with how
+// often agents ran it and when last. `installed` is false for a tool that was left out.
+export type ImagePart = {
+  id: string;
+  name: string;
+  about: string;
+  size: number;
+  tool: boolean;
+  installed: boolean;
+  uses?: number;
+  lastUsed?: number | null;
+};
+
+// What the sandbox image weighs, in bytes, and what of: `size` is the sum of `parts`. `disk`: what
+// Docker says it takes on disk, which is more where Docker also keeps a packed copy of it.
+// `since`: when the counting of uses began. `size` is null while there is no image to weigh.
+export type ImageSize = {
+  image: SignInStatus['image'];
+  size: number | null;
+  disk: number | null;
+  parts: ImagePart[];
+  since: number | null;
+};
+
 // The GitHub plugin. `connected`: frencrew has a GitHub sign-in of its own.
 export type GitHubStatus = { connected: boolean; signingIn?: 'waiting' | 'done' | 'failed' };
 

@@ -58,6 +58,7 @@ describe('first start', () => {
       'skills',
       'thread_repos',
       'threads',
+      'tool_uses',
     ]);
   });
 
