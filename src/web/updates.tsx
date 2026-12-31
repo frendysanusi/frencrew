@@ -1,4 +1,4 @@
-import { LoaderCircle, RefreshCw } from 'lucide-react';
+import { LoaderCircle, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { ImagePart, ImageSize, SandboxVersions, Versions } from '../shared/types.ts';
 import { api } from './client.ts';
@@ -73,31 +73,27 @@ export function SandboxSection() {
   useEffect(() => {
     api<ImageSize>('GET', '/api/sandbox/tools').then(setSize, () => {});
   }, [state]);
-  const toggle = async (part: ImagePart) => {
-    const sure = await confirmAction(
-      part.installed
-        ? {
-            title: `Uninstall ${part.name}?`,
-            text: `The sandbox is rebuilt without it, which takes a few minutes. Running conversations aren't interrupted. You can install it again here.`,
-            action: 'Uninstall',
-            destructive: true,
-          }
-        : {
-            title: `Install ${part.name}?`,
-            text: "The sandbox is rebuilt with it, which takes a few minutes. Running conversations aren't interrupted.",
-            action: 'Install',
-          },
-    );
-    if (!sure) return;
+  // Either way the image is built again, which the page then waits for.
+  const rebuild = async (method: 'POST' | 'DELETE', path: string, body?: unknown) => {
     setError('');
     try {
-      setNow(
-        await api<SandboxVersions>('POST', `/api/sandbox/tools/${part.id}`, { installed: !part.installed }),
-      );
+      setNow(await api<SandboxVersions>(method, path, body));
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     }
   };
+  const uninstall = async (part: ImagePart) => {
+    const sure = await confirmAction({
+      title: `Uninstall ${part.name}?`,
+      text: "The sandbox is rebuilt without it, which takes a few minutes. Running conversations aren't interrupted. You can add it again here.",
+      action: 'Uninstall',
+      destructive: true,
+    });
+    if (sure) await rebuild('DELETE', `/api/sandbox/tools/${part.id}`);
+  };
+  const install = (tool: string) => rebuild('POST', '/api/sandbox/tools', { tool });
 
   const newer = !!now && !!latest && !same(now.installed, latest);
   return (
@@ -154,7 +150,7 @@ export function SandboxSection() {
           </button>
         )}
       </div>
-      {size && <ImageBreakdown size={size} building={building} onToggle={toggle} />}
+      {size && <ImageBreakdown size={size} building={building} onUninstall={uninstall} onInstall={install} />}
     </section>
   );
 }
@@ -174,13 +170,21 @@ function used(part: ImagePart, now: number) {
   return `Used ${part.uses === 1 ? 'once' : part.uses === 2 ? 'twice' : `${part.uses} times`}${last}`;
 }
 
-// What the sandbox image weighs and what of, largest first. A tool can be uninstalled, or
-// installed again. Every other part is needed by every sandbox.
-function ImageBreakdown(props: { size: ImageSize; building: boolean; onToggle: (part: ImagePart) => void }) {
+// What the sandbox image weighs and what of, largest first. A tool the user added can be
+// uninstalled. Every other part is needed by every sandbox. Below it, what can be added.
+function ImageBreakdown(props: {
+  size: ImageSize;
+  building: boolean;
+  onUninstall: (part: ImagePart) => void;
+  // Resolves to whether the build was started.
+  onInstall: (tool: string) => Promise<boolean>;
+}) {
   const { size } = props;
+  const [typed, setTyped] = useState('');
   const now = Date.now();
-  const parts = [...size.parts].sort((a, b) => Number(b.installed) - Number(a.installed) || b.size - a.size);
+  const parts = [...size.parts].sort((a, b) => b.size - a.size);
   const largest = Math.max(1, ...parts.map((part) => part.size));
+  const blocked = props.building || size.size === null;
   return (
     <div className="mt-6">
       <div className="mb-1 flex items-baseline justify-between gap-4">
@@ -188,7 +192,7 @@ function ImageBreakdown(props: { size: ImageSize; building: boolean; onToggle: (
         <span className="font-mono text-sm">{size.size === null ? '…' : bytes(size.size)}</span>
       </div>
       <p className="mb-3 text-xs text-muted-foreground">
-        One image, shared by every conversation. Uninstall a tool to make it smaller.
+        One image, shared by every conversation. It holds only the tools you add.
         {size.size !== null &&
           size.disk !== null &&
           size.disk > size.size * 1.05 &&
@@ -204,10 +208,8 @@ function ImageBreakdown(props: { size: ImageSize; building: boolean; onToggle: (
           <li key={part.id} className="flex items-center gap-4 px-4 py-2.5">
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2 text-sm">
-                <span className={`font-medium ${part.installed ? '' : 'text-muted-foreground'}`}>
-                  {part.name}
-                </span>
-                {part.tool && part.installed && (
+                <span className="font-medium">{part.name}</span>
+                {part.tool && (
                   <span
                     className={`text-xs ${part.uses ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400'}`}
                   >
@@ -216,27 +218,23 @@ function ImageBreakdown(props: { size: ImageSize; building: boolean; onToggle: (
                 )}
               </div>
               <div className="truncate text-xs text-muted-foreground">{part.about}</div>
-              {part.installed && (
-                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
-                  <div
-                    className="h-full rounded-full bg-primary/70"
-                    style={{ width: `${(part.size / largest) * 100}%` }}
-                  />
-                </div>
-              )}
+              <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+                <div
+                  className="h-full rounded-full bg-primary/70"
+                  style={{ width: `${(part.size / largest) * 100}%` }}
+                />
+              </div>
             </div>
-            <span className="w-20 shrink-0 text-right font-mono text-xs">
-              {part.installed ? bytes(part.size) : 'Not installed'}
-            </span>
+            <span className="w-20 shrink-0 text-right font-mono text-xs">{bytes(part.size)}</span>
             <span className="w-24 shrink-0 text-right">
               {part.tool ? (
                 <button
                   type="button"
                   className={`${secondary} h-7 px-2.5 text-xs`}
-                  disabled={props.building || size.size === null}
-                  onClick={() => props.onToggle(part)}
+                  disabled={blocked}
+                  onClick={() => props.onUninstall(part)}
                 >
-                  {part.installed ? 'Uninstall' : 'Install'}
+                  Uninstall
                 </button>
               ) : (
                 <span className="text-xs text-muted-foreground">Required</span>
@@ -245,6 +243,47 @@ function ImageBreakdown(props: { size: ImageSize; building: boolean; onToggle: (
           </li>
         ))}
       </ul>
+      <h3 className="mt-6 mb-1 text-sm font-medium">Add a tool</h3>
+      <p className="mb-3 text-xs text-muted-foreground">
+        Each one is installed into the image, for every conversation. Adding one rebuilds the image, which
+        takes a few minutes.
+      </p>
+      {size.available.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-2">
+          {size.available.map((tool) => (
+            <button
+              key={tool.id}
+              type="button"
+              title={tool.about}
+              className={`${secondary} h-7 gap-1 px-2.5 text-xs`}
+              disabled={blocked}
+              onClick={() => props.onInstall(tool.id)}
+            >
+              <Plus size={12} aria-hidden />
+              {tool.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <form
+        className="flex gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void props.onInstall(typed).then((started) => started && setTyped(''));
+        }}
+      >
+        <input
+          aria-label="Any language or tool"
+          placeholder="Any language: go, rust@1.83, java@21, ruby…"
+          spellCheck={false}
+          value={typed}
+          onChange={(event) => setTyped(event.target.value)}
+          className="min-w-0 flex-1 rounded-md border border-input bg-card/80 px-2.5 py-1.5 font-mono text-xs"
+        />
+        <button type="submit" className={`${secondary} h-8 px-3 text-xs`} disabled={blocked || !typed.trim()}>
+          Add
+        </button>
+      </form>
     </div>
   );
 }

@@ -30,15 +30,14 @@ export type SandboxVersions = {
 
 export type SignInStart = { url: string; code?: string };
 
-// One part of the sandbox image and what it weighs. `tool`: one that can be left out, with how
-// often agents ran it and when last. `installed` is false for a tool that was left out.
+// One part of the sandbox image and what it weighs. `tool`: one the user added, which can be
+// uninstalled, with how often agents ran it and when last.
 export type ImagePart = {
   id: string;
   name: string;
   about: string;
   size: number;
   tool: boolean;
-  installed: boolean;
   uses?: number;
   lastUsed?: number | null;
 };
@@ -51,6 +50,8 @@ export type ImageSize = {
   size: number | null;
   disk: number | null;
   parts: ImagePart[];
+  // The tools frencrew installs by name that are not installed.
+  available: { id: string; name: string; about: string }[];
   since: number | null;
 };
 

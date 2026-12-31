@@ -1,7 +1,7 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import type { ImageSize, SandboxVersions, Versions } from '../shared/types.ts';
 import { readVersions, type Sandboxes } from './sandbox.ts';
-import { breakdown, TOOLS, type ToolUsage } from './tools.ts';
+import { breakdown, PRESETS, type ToolUsage, withoutTool, withTool } from './tools.ts';
 
 const REGISTRY = 'https://registry.npmjs.org';
 const CLAUDE_CODE = '@anthropic-ai/claude-code';
@@ -32,7 +32,7 @@ export async function latestVersions(get: typeof fetch = fetch): Promise<Version
 
 // `changed`: called once another image is in use, as it may offer other models.
 export function updateRoutes(
-  sb: Pick<Sandboxes, 'versions' | 'update' | 'rollback' | 'imageState' | 'tools' | 'setTool' | 'weigh'>,
+  sb: Pick<Sandboxes, 'versions' | 'update' | 'rollback' | 'imageState' | 'tools' | 'setTools' | 'weigh'>,
   changed: () => void,
   usage?: ToolUsage,
 ) {
@@ -50,6 +50,17 @@ export function updateRoutes(
   };
   const answer = (started: boolean) =>
     started ? { ...now(), image: 'building' as const } : { error: 'An update is already running.' };
+  // Rebuilds with another list of tools, or says what is wrong with the change that was asked for.
+  const change = (c: Context, list: () => string[]) => {
+    let tools: string[];
+    try {
+      tools = list();
+    } catch (error) {
+      return c.json({ error: (error as Error).message }, 400);
+    }
+    const started = build(() => sb.setTools(tools));
+    return c.json(answer(started), started ? 200 : 409);
+  };
   return (
     new Hono()
       .get('/', (c) => c.json(now()))
@@ -76,28 +87,30 @@ export function updateRoutes(
       .get('/tools', async (c) => {
         const weighed = await sb.weigh();
         const counted = usage?.read();
+        const added = sb.tools();
+        const parts = breakdown(weighed?.layers ?? [], added).map((part) => ({
+          ...part,
+          ...(part.tool && (counted?.of(part.id) ?? { uses: 0, lastUsed: null })),
+        }));
         const size: ImageSize = {
           image: sb.imageState(),
           size: weighed?.size ?? null,
           disk: weighed?.disk ?? null,
-          parts: breakdown(weighed?.layers ?? [], sb.tools().without).map((part) => ({
-            ...part,
-            ...(part.tool && (counted?.of(part.id) ?? { uses: 0, lastUsed: null })),
-          })),
+          parts,
+          available: PRESETS.filter((tool) => !parts.some((part) => part.id === tool.id)).map(
+            ({ id, name, about }) => ({ id, name, about }),
+          ),
           since: counted?.since ?? null,
         };
         return c.json(size);
       })
-      // Leaves a tool out of the image, or puts it back. Either way the image is built again.
-      .post('/tools/:id', async (c) => {
-        const id = c.req.param('id');
-        const { installed } = await c.req.json().catch(() => ({}));
-        if (!TOOLS.some((tool) => tool.id === id) || typeof installed !== 'boolean') {
-          return c.json({ error: 'No such tool.' }, 404);
-        }
-        const started = build(() => sb.setTool(id, installed));
-        return c.json(answer(started), started ? 200 : 409);
+      // Adds a tool to the image: one frencrew knows by name, or anything mise installs.
+      .post('/tools', async (c) => {
+        const { tool } = await c.req.json().catch(() => ({}));
+        return change(c, () => withTool(sb.tools(), tool));
       })
+      // Takes a tool out of the image. Either way the image is built again.
+      .delete('/tools/:id', (c) => change(c, () => withoutTool(sb.tools(), c.req.param('id'))))
       // Undoes the last update. Again undoes the one before it.
       .post('/rollback', (c) => {
         if (!sb.versions().previous) return c.json({ error: 'There is no earlier version.' }, 409);
