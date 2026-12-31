@@ -156,7 +156,8 @@ export type SkillFolder = {
   error?: string;
 };
 
-export type Project = { id: string; name: string; path: string };
+// `remote`: the repo it was cloned from, when it is not a folder of this computer.
+export type Project = { id: string; name: string; path: string; remote?: string };
 
 // The folders inside the folder `path` of this computer. `repo`: it holds a git repo.
 // `parent` is null at the top.

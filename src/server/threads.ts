@@ -122,7 +122,10 @@ type Deps = {
   broadcast: (message: ServerMessage) => void;
   claudeSignedIn: () => Promise<boolean>;
   codexSignedIn?: () => Promise<boolean>;
-  projects?: Pick<Projects, 'repos' | 'source' | 'identity' | 'free' | 'bring' | 'suggest' | 'tip' | 'since'>;
+  projects?: Pick<
+    Projects,
+    'repos' | 'source' | 'identity' | 'free' | 'bring' | 'publish' | 'suggest' | 'tip' | 'since'
+  >;
   // Where uploaded files wait. Without it, nothing can be attached.
   uploads?: string;
   // The user's own skills a conversation gets: those for everywhere and those for its project.
@@ -1159,9 +1162,19 @@ export function createThreads({
     });
     const [first] = done;
     if (!first || failure) throw failure ?? new Error('the branch was not created');
+    // A project cloned from a remote has the branch pushed there: that is where its repo is.
+    const pushed = await projects.publish(projectId, first.branch).catch((error) => {
+      throw error instanceof ProjectError ? new ThreadError(error.status, error.message) : error;
+    });
     // `dirs`: the repos that got the branch, in a folder of several.
     const dirs = done.map((d) => d.dir).filter(Boolean);
-    return { branch: first.branch, commit: first.commit, ...(dirs.length > 0 && { dirs }) };
+    return {
+      branch: first.branch,
+      commit: first.commit,
+      ...(dirs.length > 0 && { dirs }),
+      // `pushed`: it is on the remote. `url`: where a pull request for it is opened.
+      ...(pushed && { pushed: true, ...(pushed.url && { url: pushed.url }) }),
+    };
   }
 
   // Hands the thread's session to the real terminal UI, in a fresh sandbox, until it is closed.

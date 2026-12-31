@@ -1,6 +1,14 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
+import {
+  createReadStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { open } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -94,6 +102,34 @@ export function nestedRepos(folder: string) {
   return found.slice(0, MAX_REPOS);
 }
 
+// A repo to clone, as typed: `owner/repo` on GitHub, or the address git takes, over https or ssh.
+// Nothing else is a transport frencrew will run. `page`: where it is on the web, when that is known.
+export function remoteOf(typed: string) {
+  const text = typed.trim().replace(/\/+$/, '');
+  const [, short] = /^([\w.-]+\/[\w.-]+?)(\.git)?$/.exec(text) ?? [];
+  const url = short ? `https://github.com/${short}.git` : text;
+  if (!/^(https:\/\/|ssh:\/\/|[\w.-]+@[\w.-]+:)[\w.@:/~+-]+$/.test(url) || url.length > 300) return null;
+  const [, host, path] =
+    /^(?:https:\/\/|ssh:\/\/(?:[\w.-]+@)?|[\w.-]+@)([\w.-]+)[:/](.+?)(\.git)?$/.exec(url) ?? [];
+  if (!host || !path) return null;
+  return { url, name: path.split('/').at(-1) as string, page: `https://${host}/${path}` };
+}
+
+const CLONE_MS = 15 * 60_000;
+const FETCH_MS = 30_000;
+const PUSH_MS = 5 * 60_000;
+// A remote is not asked again for this long.
+const FRESH_MS = 20_000;
+// Only these ways to a remote, whatever a repo's config says.
+const REMOTE_ENV = { ...ENV, GIT_ALLOW_PROTOCOL: 'https:ssh' };
+const said = (error: unknown) =>
+  String((error as { stderr?: string }).stderr ?? (error as Error).message)
+    .replace(/https:\/\/[^@\s/]+@/g, 'https://')
+    .trim()
+    .split('\n')
+    .at(-1)
+    ?.slice(0, 200);
+
 // A branch name made from a title: lowercase words joined by dashes.
 export const branchName = (title: string) =>
   title
@@ -106,12 +142,23 @@ export const branchName = (title: string) =>
 
 export type Projects = ReturnType<typeof createProjects>;
 
-export function createProjects(db: BetterSQLite3Database<typeof schema>) {
+// `remotes`: for projects cloned from a remote. `clones` is the folder their clones are kept in:
+// without it, none can be added. `env` is added to git's when it talks to a remote, and a remote
+// is not asked twice within `freshMs`.
+export function createProjects(
+  db: BetterSQLite3Database<typeof schema>,
+  remotes: { clones?: string; env?: Record<string, string>; freshMs?: number } = {},
+) {
+  const { clones, freshMs = FRESH_MS } = remotes;
+  const remoteEnv = { ...REMOTE_ENV, ...remotes.env };
   const toProject = (row: typeof projects.$inferSelect): Project => ({
     id: row.id,
     name: row.name,
     path: row.path,
+    ...(row.remote && { remote: row.remote }),
   });
+  // When each remote was last asked for its branches.
+  const fetched = new Map<string, number>();
 
   function need(id: string) {
     const row = db.select().from(projects).where(eq(projects.id, id)).get();
@@ -151,9 +198,76 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
     );
   }
 
-  // Only the record goes. The folder is the user's.
+  // Adds a repo that is not on this computer: frencrew keeps a clone of its own, without files.
+  // Git reaches the remote as it does for the user, with their credentials, which stay on the host.
+  async function clone(input: unknown): Promise<Project> {
+    const remote = typeof input === 'string' ? remoteOf(input) : null;
+    if (!remote || !clones) {
+      throw new ProjectError(400, 'Type a GitHub repo as owner/repo, or a git address over https or ssh.');
+    }
+    if (db.select().from(projects).where(eq(projects.remote, remote.url)).get()) {
+      throw new ProjectError(409, 'That repo is already a project.');
+    }
+    const id = randomUUID();
+    mkdirSync(clones, { recursive: true, mode: 0o700 });
+    const path = join(realpathSync(clones), `${id}.git`);
+    try {
+      await run('git', [...GIT, 'clone', '-q', '--bare', '--', remote.url, path], {
+        env: remoteEnv,
+        timeout: CLONE_MS,
+      });
+      // Its branches are the remote's branches.
+      await git(path, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*');
+    } catch (error) {
+      rmSync(path, { recursive: true, force: true });
+      throw new ProjectError(
+        400,
+        `The repo could not be cloned: ${said(error)}. Check that git on this computer can read it.`,
+      );
+    }
+    return toProject(
+      db.insert(projects).values({ id, name: remote.name, path, remote: remote.url }).returning().get(),
+    );
+  }
+
+  // Asks a project's remote for new commits, unless it was asked a moment ago. A remote that
+  // cannot be reached leaves the clone as it is.
+  async function fetch(id: string) {
+    const { path, remote } = need(id);
+    if (!remote || Date.now() - (fetched.get(id) ?? 0) < freshMs) return;
+    fetched.set(id, Date.now());
+    await run('git', args(path, ['fetch', '-q', 'origin']), { env: remoteEnv, timeout: FETCH_MS }).catch(
+      (error) => console.error(`projects: fetching ${remote} failed: ${said(error)}`),
+    );
+  }
+
+  // Sends a branch that was just made to the project's remote, and says where it is on the web.
+  // Nothing for a project that is a folder. If it cannot be sent, the branch is taken back.
+  async function publish(id: string, name: string) {
+    const { path, remote } = need(id);
+    if (!remote) return null;
+    const ref = `refs/heads/${name}`;
+    try {
+      await run('git', args(path, ['push', '-q', 'origin', `${ref}:${ref}`]), {
+        env: remoteEnv,
+        timeout: PUSH_MS,
+      });
+    } catch (error) {
+      await git(path, 'update-ref', '-d', ref).catch(() => {});
+      throw new ProjectError(
+        409,
+        `The branch could not be pushed: ${said(error)}. Check that git on this computer can push to the repo.`,
+      );
+    }
+    const page = remoteOf(remote)?.page;
+    const github = page?.startsWith('https://github.com/');
+    // `url`: where a pull request for the branch is opened.
+    return { url: github ? `${page}/compare/${encodeURIComponent(name)}?expand=1` : null };
+  }
+
+  // Only the record goes for a folder, which is the user's. A clone of frencrew's own goes with it.
   function remove(id: string) {
-    need(id);
+    const { path, remote } = need(id);
     if (db.select().from(threads).where(eq(threads.projectId, id)).get()) {
       throw new ProjectError(409, "Delete this project's conversations first.");
     }
@@ -161,6 +275,9 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
       throw new ProjectError(409, "Delete this project's automations first.");
     }
     db.delete(projects).where(eq(projects.id, id)).run();
+    if (remote && clones && path.startsWith(`${realpathSync(clones)}/`)) {
+      rmSync(path, { recursive: true, force: true });
+    }
   }
 
   const top = async (path: string) => {
@@ -174,8 +291,8 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
   // Where the project's repos are inside its folder: '' when the folder is a repo itself, and
   // otherwise the repos found below it, as they are now.
   async function dirs(id: string) {
-    const { path } = need(id);
-    if (await top(path)) return [''];
+    const { path, remote } = need(id);
+    if (remote || (await top(path))) return [''];
     if (!existsSync(path)) {
       throw new ProjectError(409, 'The repo could not be read. Check that the folder still exists.');
     }
@@ -185,7 +302,15 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
   // The folder of one of the project's repos, if it is still the repo that was added or found.
   // If a repo moved away, git would otherwise answer for whatever repo the folder is inside.
   async function repo(id: string, dir = '') {
-    const { path } = need(id);
+    const { path, remote } = need(id);
+    if (remote) {
+      const bare = await git(path, 'rev-parse', '--is-bare-repository').catch(() => '');
+      if (dir === '' && bare === 'true') return path;
+      throw new ProjectError(
+        409,
+        'The copy of the repo could not be read. Remove the project and add it again.',
+      );
+    }
     const folder = dir ? join(path, dir) : path;
     // Only a place where a repo was found: never one a path could be made to name.
     try {
@@ -197,6 +322,7 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
 
   // Every repo of the project with its branches. One that cannot be read is left out.
   async function repos(id: string): Promise<ProjectRepo[]> {
+    await fetch(id);
     const found = await Promise.all(
       (await dirs(id)).map((dir) =>
         branches(id, dir).then(
@@ -252,6 +378,7 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
   // The commit a branch is at now, or null when the branch or the repo is gone.
   async function tip(id: string, branch: string, dir = '') {
     try {
+      await fetch(id);
       return await git(await repo(id, dir), 'rev-parse', '-q', '--verify', `refs/heads/${branch}^{commit}`);
     } catch {
       return null;
@@ -385,6 +512,8 @@ export function createProjects(db: BetterSQLite3Database<typeof schema>) {
   return {
     list,
     add,
+    clone,
+    publish,
     remove,
     branches,
     repos,
@@ -408,7 +537,10 @@ export function projectRoutes(p: Projects) {
         return c.json({ error: 'Something went wrong.' }, 500);
       })
       .get('/', (c) => c.json(p.list()))
-      .post('/', async (c) => c.json(await p.add((await c.req.json().catch(() => ({}))).path), 201))
+      .post('/', async (c) => {
+        const { path, repo } = await c.req.json().catch(() => ({}));
+        return c.json(repo === undefined ? await p.add(path) : await p.clone(repo), 201);
+      })
       // Of the project's first repo: the one there is, unless the project is a folder of several.
       .get('/:id/branches', async (c) => {
         const [first] = await p.repos(c.req.param('id'));

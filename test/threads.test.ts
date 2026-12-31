@@ -129,6 +129,8 @@ function fakeSandboxes(
     stuck?: string;
     slowSeed?: boolean;
     slowAttach?: boolean;
+    // The project was cloned from a remote, so its branches are pushed there.
+    remote?: boolean;
     // The project's repos, when it is not the one repo with the branch `main`.
     repos?: { dir: string; branches: string[]; current: string | null }[];
     // Where the project's branch is in the user's repo now, and what bringing a copy up to date finds.
@@ -424,6 +426,8 @@ function setup(
         if (name === 'main') throw new ProjectError(409, 'That branch already exists. Pick another name.');
         return { path: '/repo', name: String(name), ref: `refs/heads/${name}` };
       },
+      publish: async (_id: string, name: string) =>
+        fake.opts.remote ? { url: `https://example.com/${name}` } : null,
       tip: async () => fake.opts.tip ?? 'c0ffee',
       since: async () => () => Readable.from([]),
       suggest: async (_id: string, title: string) => `free-${title.length}`,
@@ -1256,6 +1260,11 @@ describe('threads API', () => {
       { name: 'feature/x', dir: 'api' },
       { name: 'feature/x', dir: 'web/app' },
     ]);
+    // A project cloned from a remote has the branch pushed, and says where a pull request is opened.
+    t.opts.remote = true;
+    const pushed = await t.call('POST', `/${thread.id}/bring`, { branch: 'feature/y', message: 'm' });
+    expect(await pushed.json()).toMatchObject({ pushed: true, url: 'https://example.com/feature/y' });
+    t.opts.remote = false;
     // A name that is taken in one of them: no repo gets a branch.
     t.brought.length = 0;
     expect((await t.call('POST', `/${thread.id}/bring`, { branch: 'main', message: 'm' })).status).toBe(409);

@@ -9,6 +9,9 @@ export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   path: text('path').notNull().unique(),
+  // Where the repo was cloned from, for a project that is not a folder of the user's: then `path`
+  // is frencrew's own clone of it.
+  remote: text('remote'),
   createdAt: createdAt(),
 });
 
