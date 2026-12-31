@@ -166,6 +166,22 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
     return image;
   }
 
+  let sized: Promise<{ Memory: number; NanoCpus: number; PidsLimit: number }> | undefined;
+  // What one thread's sandbox may use: half of what Docker has, and never less than a build or a
+  // test run needs. A cap, not a share set aside, so idle sandboxes cost nothing.
+  function limits() {
+    sized ??= docker.info().then(
+      (host: { MemTotal?: number; NCPU?: number }) => ({
+        Memory: Math.max(2 * 2 ** 30, Math.floor((host.MemTotal ?? 0) / 2)),
+        NanoCpus: Math.max(2, Math.floor((host.NCPU ?? 0) / 2)) * 1e9,
+        // Test runners and builds start hundreds of processes. This still stops a fork bomb.
+        PidsLimit: 4096,
+      }),
+      () => ({ Memory: 2 * 2 ** 30, NanoCpus: 2e9, PidsLimit: 4096 }),
+    );
+    return sized;
+  }
+
   const networks = new Map<string, Promise<void>>();
   // Once per network, however many sandboxes start together.
   function ensureNetwork(name: string) {
@@ -230,9 +246,7 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
         })),
         NetworkMode: access.offline ? offline : network,
         Tmpfs: { '/tmp': 'rw,exec,nosuid,size=512m' },
-        Memory: 2 ** 30,
-        NanoCpus: 2e9,
-        PidsLimit: 256,
+        ...(await limits()),
       },
     });
   }

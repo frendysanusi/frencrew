@@ -4,6 +4,14 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl gh git iptables procps ripgrep tini tmux \
   && rm -rf /var/lib/apt/lists/*
 
+# What an agent reaches for on a developer's own machine: nothing can be installed system-wide once
+# the sandbox runs, as its root filesystem is read-only and it has no root.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    build-essential file jq less python3 python3-pip python3-venv python-is-python3 unzip zip \
+  && rm -rf /var/lib/apt/lists/* \
+  && npm install -g pnpm@10 && npm cache clean --force
+
 # Codex and its adapter are the versions the spikes verified (docs/SPIKES.md), and Codex matches what
 # codex-acp pins. Claude Code lists its models itself, so a new model needs a newer pin here, with the
 # adapter release built for it.

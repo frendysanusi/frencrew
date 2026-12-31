@@ -172,6 +172,20 @@ describe('sandbox lockdown', () => {
     expect(text).toMatch(/CapEff:\s+0+\n/);
   });
 
+  it('has the tools and the room an agent has on a developer machine', async () => {
+    const tools = 'git node npm pnpm yarn python3 python pip3 make gcc g++ rg jq curl unzip zip';
+    const { output } = await sh(`for t in ${tools}; do command -v $t >/dev/null || echo "missing $t"; done`);
+    expect(output.trim()).toBe('');
+    // A virtual environment is how Python packages are installed without root.
+    expect((await sh('python3 -m venv /tmp/venv && /tmp/venv/bin/pip --version')).code).toBe(0);
+    // More processes at once than a test runner starts, which the old limit of 256 refused.
+    expect((await sh('for i in $(seq 1 400); do sleep 2 & done; wait; echo all')).output.trim()).toBe('all');
+    const { HostConfig } = await docker.getContainer(NAME).inspect();
+    expect(HostConfig.Memory).toBeGreaterThanOrEqual(2 * 2 ** 30);
+    expect(HostConfig.NanoCpus).toBeGreaterThanOrEqual(2e9);
+    expect(HostConfig.PidsLimit).toBe(4096);
+  }, 120_000);
+
   it('cannot change the firewall', async () => {
     const result = await sh('iptables -F');
     expect(result.code).not.toBe(0);
