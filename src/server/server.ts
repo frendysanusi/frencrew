@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -79,6 +79,8 @@ export async function startServer(config: Config, given?: Sandboxes) {
     projects,
     skills: skills.mounts,
     uploads: join(home, 'uploads'),
+    // Mounted into sandboxes, and Docker takes no relative path.
+    shared: resolve(home, 'shared'),
     sb: sandboxes,
     prefix: config.prefix,
     broadcast: (message) => broadcast(message),

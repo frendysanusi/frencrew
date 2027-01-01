@@ -9,6 +9,8 @@ import Docker from 'dockerode';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDiff } from '../../src/server/diff.ts';
 import { createSandboxes, SKILLS_DIR } from '../../src/server/sandbox.ts';
+import { createShared } from '../../src/server/shared.ts';
+import type { Thread } from '../../src/shared/types.ts';
 
 const PREFIX = `frencrew-test-${process.pid}`;
 const NAME = `${PREFIX}-sb`;
@@ -85,6 +87,7 @@ afterAll(async () => {
     `${PREFIX}-home5`,
     `${PREFIX}-home6`,
     `${PREFIX}-home7`,
+    `${PREFIX}-home8`,
     `${PREFIX}-work4`,
     `${PREFIX}-work5`,
     `${PREFIX}-work6`,
@@ -155,6 +158,33 @@ describe("the user's own skills", () => {
     const gone = join(folder, 'gone');
     await expect(sb.create(name, { home }, false, {}, [{ name: 'gone', path: gone }])).rejects.toThrow();
     expect(existsSync(gone)).toBe(false);
+    await sb.remove(name);
+  }, 120_000);
+});
+
+describe("a project's transcripts", () => {
+  it('shows a sandbox the conversations of its own project, which it can read and not change', async () => {
+    const shared = createShared(join(mkdtempSync(join(tmpdir(), 'frencrew-shared-')), 'shared'));
+    const thread = (id: string, title: string) =>
+      ({ id, title, harness: 'claude', model: 'opus', status: 'done', branch: null, updatedAt: 0 }) as Thread;
+    shared.write('mine', thread('1a2b3c4d', 'First'), [{ id: 'u1', kind: 'user', text: 'We use Postgres.' }]);
+    shared.write('theirs', thread('5e6f7a8b', 'Secret'), [{ id: 'u1', kind: 'user', text: 'not for you' }]);
+    const name = `${PREFIX}-shared`;
+    await sb.remove(name);
+    await sb.create(name, { home: `${PREFIX}-home8` }, false, {}, [], shared.folder('mine'));
+    await sb.start(name);
+    const look = async (cmd: string) => (await sb.exec(name, ['sh', '-c', cmd])).output.trim();
+
+    // The sandbox is another user than the one who owns the files.
+    expect(await look('ls /conversations')).toBe('first-1a2b3c4d.md');
+    expect(await look('cat /conversations/first-1a2b3c4d.md')).toContain('We use Postgres.');
+    expect(await look('touch /conversations/x 2>&1')).toContain('Read-only file system');
+    expect(await look('rm /conversations/first-1a2b3c4d.md 2>&1')).toContain('Read-only file system');
+    // Only its project's folder, not the one beside it.
+    expect(await look('find / -name "secret-*.md" 2>/dev/null')).toBe('');
+    // What is written while it runs shows up, a whole file at a time.
+    shared.write('mine', thread('1a2b3c4d', 'First'), [{ id: 'u1', kind: 'user', text: 'Now MySQL.' }]);
+    expect(await look('cat /conversations/first-1a2b3c4d.md')).toContain('Now MySQL.');
     await sb.remove(name);
   }, 120_000);
 });
