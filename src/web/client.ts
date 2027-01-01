@@ -51,7 +51,16 @@ type Store = {
   receive: (message: ServerMessage) => void;
 };
 
-const loading = new Set<string>();
+// The requests of a timeline that nobody has answered yet.
+export const openRequests = (items: TimelineItem[]) =>
+  items.filter(
+    (item): item is Extract<TimelineItem, { kind: 'request' }> =>
+      item.kind === 'request' && item.answer === undefined,
+  );
+
+// The read of a thread that is on its way. A second asker gets the same one: two snapshots could
+// land on either side of a message, and the older would undo it.
+const loading = new Map<string, Promise<void>>();
 const stale = new Set<string>();
 let listLoading = false;
 let listStale = false;
@@ -83,26 +92,31 @@ export const useStore = create<Store>((set, get) => ({
       await get().loadThreads();
     }
   },
-  async loadThread(id) {
-    loading.add(id);
-    try {
-      const { thread, items } = await api<ThreadDetail>('GET', `/api/threads/${id}`);
-      set((s) => ({
-        threads: newestFirst(upsert(s.threads, thread)),
-        timelines: { ...s.timelines, [id]: items },
-        loadError: '',
-      }));
-    } catch (error) {
-      if (!(error instanceof ApiError) || error.status !== 404) {
-        set({ loadError: (error as Error).message });
-      } else
+  loadThread(id) {
+    const running = loading.get(id);
+    if (running) return running;
+    const read = (async () => {
+      try {
+        const { thread, items } = await api<ThreadDetail>('GET', `/api/threads/${id}`);
         set((s) => ({
-          threads: s.threads.filter((t) => t.id !== id),
-          timelines: { ...s.timelines, [id]: null },
+          threads: newestFirst(upsert(s.threads, thread)),
+          timelines: { ...s.timelines, [id]: items },
+          loadError: '',
         }));
-    }
-    loading.delete(id);
-    if (stale.delete(id)) await get().loadThread(id);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 404) {
+          set({ loadError: (error as Error).message });
+        } else
+          set((s) => ({
+            threads: s.threads.filter((t) => t.id !== id),
+            timelines: { ...s.timelines, [id]: null },
+          }));
+      }
+      loading.delete(id);
+      if (stale.delete(id)) await get().loadThread(id);
+    })();
+    loading.set(id, read);
+    return read;
   },
   receive(message) {
     // A snapshot on its way may predate this message, so it is read once more afterwards.

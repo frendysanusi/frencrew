@@ -39,6 +39,7 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 ```
 
 - **Sidebar:** Inbox, Projects, Assistant, Automations, Settings. Each thread shows its status (Working, Needs you, Done, Failed) and whether it's unread.
+- **Home:** start a conversation, and answer what the waiting ones ask (a question or an approval) without opening them.
 - **Thread:** messages, collapsible tool cards and approval cards.
 - **Composer:** model picker (grouped Claude / OpenAI / Free), reasoning level, access mode.
 - **View switch:** Chat or Terminal (the real CLI).
