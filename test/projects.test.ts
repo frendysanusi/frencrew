@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest';
 import { COOKIE } from '../src/server/auth.ts';
 import { openDb } from '../src/server/db.ts';
 import { listFolders } from '../src/server/folders.ts';
-import { branchName, createProjects, remoteOf } from '../src/server/projects.ts';
+import { branchName, createProjects, gitHubRepo, remoteOf } from '../src/server/projects.ts';
 import * as schema from '../src/server/schema.ts';
 import { createApp } from '../src/server/server.ts';
 import type { Branches, FolderListing, Project, ProjectRepo } from '../src/shared/types.ts';
@@ -175,6 +175,43 @@ describe('projects', () => {
     ]) {
       expect(remoteOf(bad)).toBeNull();
     }
+  });
+
+  it('says which project each repo on GitHub is in, by its origin', async () => {
+    expect(gitHubRepo('git@github.com:Acme/App.git')).toBe('acme/app');
+    expect(gitHubRepo('https://github.com/acme/app/')).toBe('acme/app');
+    // A host in capitals, and a port before the path.
+    expect(gitHubRepo('git@GitHub.com:Acme/App.git')).toBe('acme/app');
+    expect(gitHubRepo('ssh://git@github.com:22/Acme/App.git')).toBe('acme/app');
+    expect(gitHubRepo('https://gitlab.com/acme/app.git')).toBeNull();
+    expect(gitHubRepo('')).toBeNull();
+
+    const t = setup();
+    const repo = makeRepo();
+    git(repo, 'remote', 'add', 'origin', 'git@github.com:Acme/App.git');
+    const folder = temp('folder');
+    for (const [dir, origin] of [
+      ['api', 'https://github.com/acme/api.git'],
+      ['web', 'https://gitlab.com/acme/web.git'],
+      // Already a project of its own, which is listed first.
+      ['zz', 'https://github.com/acme/app'],
+    ]) {
+      renameSync(makeRepo(), join(folder, dir as string));
+      git(join(folder, dir as string), 'remote', 'add', 'origin', origin as string);
+    }
+    // Without an origin, it is no repo on GitHub.
+    renameSync(makeRepo(), join(folder, 'local'));
+    const one = (await t.add(repo)).body;
+    const many = (await t.add(folder)).body;
+    const found = await t.projects.onGitHub();
+    const first = one.name < many.name ? { projectId: one.id, dir: '' } : { projectId: many.id, dir: 'zz' };
+    expect([...found]).toEqual(
+      expect.arrayContaining([
+        ['acme/app', first],
+        ['acme/api', { projectId: many.id, dir: 'api' }],
+      ]),
+    );
+    expect(found.size).toBe(2);
   });
 
   it('clones a remote repo, follows it, and pushes the branches brought to it', async () => {

@@ -69,7 +69,7 @@ export async function startServer(config: Config, given?: Sandboxes) {
   const signIn = createSignIn(sandboxes, config.prefix, () => threads.loginChanged());
   // The WebSocket server exists only once the HTTP server listens.
   let broadcast: (message: ServerMessage) => void = () => {};
-  const github = createGitHub(sandboxes, config.prefix);
+  const github = createGitHub(sandboxes, config.prefix, { repos: () => projects.onGitHub() });
   const projects = createProjects(db, { clones: join(home, 'repos'), token: github.token });
   const skills = createSkills(db, SKILLS_DIR, join(home, 'skills'));
   const usage = createToolUsage(db, sandboxes.tools);
