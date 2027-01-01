@@ -14,13 +14,14 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu.tsx';
-import type { Cli, Thread } from '../shared/types.ts';
+import type { Cli, SignInStatus, Thread } from '../shared/types.ts';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { SECTIONS } from './sections.ts';
 import { SIGN_IN, useSignInStatus } from './signin.tsx';
 import { type Theme, useTheme } from './theme.ts';
 import { newThreadLink, threadLink, useNewThreadLink } from './thread.tsx';
+import { Usage } from './usage.tsx';
 
 const item =
   'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground';
@@ -80,6 +81,7 @@ export function Sidebar({ full }: { full?: boolean }) {
   const threads = useStore((s) => s.threads);
   const loaded = useStore((s) => s.loaded);
   const projects = useStore((s) => s.projects);
+  const status = useSignInStatus();
   // Under 900px the sidebar is a rail of icons: its words are hidden and its icons centred.
   const narrow = full ? '' : 'max-[900px]:hidden';
   const centred = full ? '' : 'max-[900px]:justify-center';
@@ -210,7 +212,8 @@ export function Sidebar({ full }: { full?: boolean }) {
         ))}
       </div>
       <div className={`mt-auto border-t p-3 ${full ? '' : 'max-[900px]:p-2'}`}>
-        <SettingsMenu full={full} />
+        <Usage status={status} now={now} full={full} />
+        <SettingsMenu status={status} full={full} />
       </div>
     </nav>
   );
@@ -294,9 +297,8 @@ const THEMES: [Theme, string][] = [
 ];
 
 // Bottom left: the accounts' state at a glance, and the way to Settings.
-function SettingsMenu({ full }: { full?: boolean }) {
+function SettingsMenu({ status, full }: { status: SignInStatus | null; full?: boolean }) {
   const narrow = full ? '' : 'max-[900px]:hidden';
-  const status = useSignInStatus();
   const { theme, setTheme } = useTheme();
   const said = (cli: Cli) =>
     !status

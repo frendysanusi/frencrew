@@ -11,6 +11,8 @@ import { Hono } from 'hono';
 import type {
   Choice,
   Diff,
+  Limit,
+  PlanUsage,
   RequestAnswer,
   ServerMessage,
   Thread,
@@ -28,6 +30,7 @@ import {
   type PermissionRequest,
 } from './acp.ts';
 import { MAX_DIFF, parseDiff } from './diff.ts';
+import { claudeLimits, codexLimits } from './limits.ts';
 import { ProjectError, type Projects } from './projects.ts';
 import type { Sandboxes } from './sandbox.ts';
 import * as schema from './schema.ts';
@@ -35,7 +38,8 @@ import { type Change, cap, finish, newTurn, readQuestions, type Turn, translate 
 
 const { threads, threadRepos, events } = schema;
 // What differs between the two CLIs: the adapter that speaks ACP for it, what it calls its
-// reasoning level, and what it must be told a client can do.
+// reasoning level, what it must be told a client can do, and the command its adapter answers
+// with the plan's limits, with how that answer is read.
 const HARNESS = {
   // Without the form capability the adapter doesn't offer Claude its question tool.
   claude: {
@@ -43,8 +47,17 @@ const HARNESS = {
     adapter: ['claude-agent-acp'],
     effort: 'effort',
     can: { elicitation: { form: {} } },
+    usage: '/usage',
+    limits: claudeLimits,
   },
-  codex: { name: 'Codex', adapter: ['codex-acp'], effort: 'reasoning_effort', can: {} },
+  codex: {
+    name: 'Codex',
+    adapter: ['codex-acp'],
+    effort: 'reasoning_effort',
+    can: {},
+    usage: '/status',
+    limits: codexLimits,
+  },
 } as const;
 type Harness = keyof typeof HARNESS;
 // Codex cannot ask before it acts inside a sandbox: its own sandbox does not start there, and its
@@ -58,6 +71,9 @@ const signInFirst = (harness: Harness) => `Sign in to ${HARNESS[harness].name} i
 const MAX_SANDBOXES = 3;
 const IDLE_MS = 10 * 60_000;
 const STOP_MS = 5_000;
+// How long a reading of a plan's limits is good for, and how long one may take.
+const USAGE_MS = 5 * 60_000;
+const USAGE_WAIT_MS = 30_000;
 const MAX_ANSWER = 2_000;
 const MAX_FILES = 10;
 const MAX_FILE = 25 * 2 ** 20;
@@ -72,6 +88,9 @@ const isMode = (value: unknown): value is keyof typeof MODE =>
 
 // Thrown inside a turn that Stop ended before or while it ran.
 class Stopped extends Error {}
+// A CLI took too long to report its plan's limits.
+class Slow extends Error {}
+type Reading = NonNullable<PlanUsage[Harness]>;
 
 // The most the work brought to a repo may weigh, packed.
 const MAX_BRING = 500 * 2 ** 20;
@@ -135,6 +154,7 @@ type Deps = {
   idleMs?: number;
   stopMs?: number;
   uploadMs?: number;
+  usageWaitMs?: number;
 };
 
 // The shell command a finished tool card ran: as the CLI gave it, or else the card's title.
@@ -180,6 +200,7 @@ export function createThreads({
   idleMs = IDLE_MS,
   stopMs = STOP_MS,
   uploadMs = UPLOAD_MS,
+  usageWaitMs = USAGE_WAIT_MS,
 }: Deps) {
   const sessions = new Map<string, Live>();
   const staged = new Map<string, Staged>();
@@ -214,6 +235,11 @@ export function createThreads({
   let loginVersion = 0;
   const options: Partial<Record<Harness, { models: Choice[]; efforts: Choice[] }>> = {};
   const probing: Partial<Record<Harness, Promise<void>>> = {};
+  // The plan's limits of each CLI as last read, and the readings under way.
+  const usages: PlanUsage = {};
+  const metering: Partial<Record<Harness, { account: number; reading: Promise<Reading> }>> = {};
+  // Goes up whenever someone signs in or out.
+  let accounts = 0;
 
   const names = (id: string) => {
     const container = `${prefix}-thread-${id}`;
@@ -1382,11 +1408,127 @@ export function createThreads({
     return { models: claude?.models ?? [], efforts: claude?.efforts ?? [], ...(codex && { codex }) };
   }
 
-  // A new sign-in replaces the login, and may be another account with other models.
+  // Asks the CLI for its plan's limits, in a throwaway sandbox. Its adapter answers the command
+  // by itself: no model turn, no tokens. Codex's answer also holds the account's email, so the
+  // text stays in here and only the limits read from it leave.
+  async function readLimits(harness: Harness): Promise<Limit[]> {
+    const container = `${prefix}-usage-${harness}`;
+    const home = `${container}-home`;
+    let text = '';
+    // Given up on: what is still under way stops at its next step.
+    let over = false;
+    const live = () => {
+      if (over) throw new Slow('given up on');
+    };
+    const ask = async () => {
+      await syncLogin(home, harness);
+      live();
+      await sb.create(container, { home }, true);
+      live();
+      await sb.start(container);
+      const acp = await connect(
+        container,
+        {
+          onUpdate: (update) => {
+            const content = update.content as { type?: unknown; text?: unknown } | undefined;
+            if (update.sessionUpdate === 'agent_message_chunk' && content?.type === 'text')
+              text += String(content.text ?? '');
+          },
+          onPermission: () => null,
+          onQuestion: () => ({ action: 'cancel' }),
+        },
+        harness,
+      );
+      const started = await acp.call('session/new', SESSION);
+      remember(started, harness);
+      await acp.call('session/prompt', {
+        sessionId: started.sessionId,
+        prompt: [{ type: 'text', text: HARNESS[harness].usage }],
+      });
+    };
+    let timer: NodeJS.Timeout | undefined;
+    await sb.remove(container);
+    const asking = ask();
+    try {
+      await Promise.race([
+        asking,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Slow('no answer in time')), usageWaitMs);
+        }),
+      ]);
+    } finally {
+      over = true;
+      clearTimeout(timer);
+      // Removing the sandbox ends a reading that was given up on. A step of it that was under way
+      // may have made the sandbox just after, so it is removed again once that step is over.
+      await sb.remove(container);
+      await asking.catch(() => {});
+      await sb.remove(container);
+      // The CLI may have renewed the login. One that cannot be copied back stays in its volume,
+      // where the next reading finds it.
+      const back = await syncLogin(home, harness).then(
+        () => true,
+        () => false,
+      );
+      if (back) await sb.removeVolume(home).catch(() => {});
+    }
+    return HARNESS[harness].limits(text, Date.now());
+  }
+
+  // A reading of one CLI's limits, with the account it is of. What went wrong is an answer too.
+  const metered = (harness: Harness) => ({
+    account: accounts,
+    reading: readLimits(harness)
+      .then(
+        (limits): Reading => ({ limits, at: Date.now() }),
+        (error): Reading => {
+          const { name } = HARNESS[harness];
+          console.error(`usage: ${name}: ${(error as Error).message}`);
+          const why =
+            error instanceof Slow
+              ? `${name} took too long to answer.`
+              : error instanceof AcpError
+                ? `${name} returned an error (code ${error.code}).`
+                : `Could not ask ${name}. Check that Docker is running.`;
+          return { limits: [], at: Date.now(), error: why };
+        },
+      )
+      .finally(() => {
+        delete metering[harness];
+      }),
+  });
+
+  // One CLI's limits: the reading that is kept, or a new one. A reading that another account
+  // signed in during is of the account before, and is read again.
+  async function meter(harness: Harness, fresh: boolean): Promise<Reading | undefined> {
+    for (;;) {
+      if (!(await signedIn(harness))) return undefined;
+      const kept = usages[harness];
+      if (kept && !fresh && Date.now() - kept.at < USAGE_MS) return kept;
+      const running = metering[harness] ?? metered(harness);
+      metering[harness] = running;
+      const read = await running.reading;
+      if (running.account !== accounts) continue;
+      usages[harness] = read;
+      return read;
+    }
+  }
+
+  // How much of each signed-in CLI's plan is used. A reading is kept for five minutes, unless
+  // `fresh` asks for a new one. One CLI failing to say does not take the other's away.
+  async function usage(fresh = false): Promise<PlanUsage> {
+    const [claude, codex] = await Promise.all([meter('claude', fresh), meter('codex', fresh)]);
+    return { ...(claude && { claude }), ...(codex && { codex }) };
+  }
+
+  // A new sign-in replaces the login, and may be another account with other models and limits.
   function loginChanged() {
     loginVersion++;
+    accounts++;
     delete options.claude;
     delete options.codex;
+    delete usages.claude;
+    delete usages.codex;
   }
 
   // Sessions live in this process, so sandboxes and turns from an earlier run are over.
@@ -1435,6 +1577,7 @@ export function createThreads({
 
   return {
     options: getOptions,
+    usage,
     list,
     get,
     create,
@@ -1494,6 +1637,7 @@ export function threadRoutes(t: Threads) {
       return c.json({ error: 'Something went wrong. Check that Docker is running.' }, 500);
     })
     .get('/options', async (c) => c.json(await t.options()))
+    .get('/usage', async (c) => c.json(await t.usage(c.req.query('fresh') === '1')))
     .get('/', (c) => c.json(t.list()))
     .post('/', async (c) => {
       // Only an automation names its run and ties it to itself.

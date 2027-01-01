@@ -141,6 +141,13 @@ export type ThreadOptions = {
   codex?: { models: Choice[]; efforts: Choice[] };
 };
 
+// One limit of a plan, as its CLI reports it: `used` is a percentage, `resetsAt` a time in
+// milliseconds, or null when the CLI gave none.
+export type Limit = { label: string; used: number; resetsAt: number | null };
+
+// The limits of each CLI that is signed in, and when they were read. `error`: why there are none.
+export type PlanUsage = Partial<Record<Cli, { limits: Limit[]; at: number; error?: string }>>;
+
 export type ThreadDetail = { thread: Thread; items: TimelineItem[] };
 
 // One file of a thread's changes. `from` is its earlier path, when it was renamed.

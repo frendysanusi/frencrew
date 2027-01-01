@@ -100,11 +100,15 @@ Threads never see each other's files or sessions.
 23. Only one side drives a session at a time. Switching waits until the agent is idle.
 24. While the terminal is open, frencrew pauses tracking for that thread. The chat shows a "Terminal session" marker, and the Diff still shows every change.
 
+**Plan usage**
+25. The sidebar shows how much of your Claude and ChatGPT plans is left: per CLI the limit closest to running out, and on a click every limit with when it resets. Each CLI reports it itself, with no model turn ([S9](SPIKES.md#s9-plan-usage)).
+
 ## Rules
 
 **Terms of service (never broken)**
 - Only official, unmodified CLIs, reached through their documented interfaces via ACP adapters.
 - frencrew never logs you in and never reads your tokens. You sign in to each CLI yourself.
+- How much of a plan is left comes from the CLI's own usage report (`/usage`, `/status`), asked for over ACP. frencrew reads no token and calls no usage endpoint for it.
 - Claude Code never runs non-Claude models. Free models go through Codex.
 - Customization only through official channels: skills, `CLAUDE.md`, `AGENTS.md`, MCP.
 - Personal, ordinary use. No hosted mode, and automations are capped.
