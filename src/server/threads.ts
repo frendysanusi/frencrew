@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, type SQL, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { Hono } from 'hono';
 import type {
@@ -237,6 +237,33 @@ export function createThreads({
       .where(and(eq(threadRepos.threadId, id), eq(threadRepos.dir, dir)))
       .run();
 
+  // The newest saved item of one kind. Every card asks, so it reads that one row and no more.
+  function newest<K extends TimelineItem['kind']>(id: string, kind: K, only?: SQL) {
+    const row = db
+      .select({ data: events.data, seq: events.seq })
+      .from(events)
+      .where(and(eq(events.threadId, id), eq(events.kind, kind), only))
+      .orderBy(desc(events.seq))
+      .limit(1)
+      .get();
+    return row && { seq: row.seq, item: row.data as Extract<TimelineItem, { kind: K }> };
+  }
+
+  function activity({ id, status }: Row) {
+    if (status === 'needs_you') {
+      const asked = [...(asks.get(id)?.values() ?? [])].at(-1)?.item;
+      return brief(asked?.questions?.[0]?.text ?? asked?.title);
+    }
+    // The message it works on or answered, and not one that still waits in the queue.
+    const sent = newest(id, 'user', sql`json_extract(${events.data}, '$.state') is null`);
+    if (status === 'working') return brief(sent?.item.text);
+    const error =
+      status === 'failed' && newest(id, 'notice', sql`json_extract(${events.data}, '$.error')`)?.item.text;
+    // Only an answer to that message: a turn that was stopped first has none.
+    const answer = newest(id, 'assistant', sent && gt(events.seq, sent.seq))?.item.text;
+    return brief(error || plain(firstLine(answer)));
+  }
+
   const toThread = (row: Row): Thread => ({
     id: row.id,
     title: row.title,
@@ -255,6 +282,7 @@ export function createThreads({
     unread: row.unread,
     waiting: waiting.has(row.id),
     terminal: terminals.has(row.id),
+    activity: activity(row),
     updatedAt: row.updatedAt.getTime(),
   });
   const busy = (id: string) => (pending.get(id) ?? 0) > 0;
@@ -366,6 +394,8 @@ export function createThreads({
     if (!gone(id)) {
       add(id, { ...found.item, answer: label });
       if (!open.size && busy(id)) update(id, { status: 'working' });
+      // The card says what the newest request asks, which is now another.
+      else if (open.size) announce(id);
     }
     found.close(answer);
   }
@@ -668,7 +698,11 @@ export function createThreads({
       return settle(id);
     }
     // Saved again without the mark, which also moves it below the answer it waited for.
-    if (state) add(id, item);
+    // The card is told, as this is now the message the thread works on.
+    if (state) {
+      add(id, item);
+      announce(id);
+    }
 
     const current = newTurn();
     let failure: string | undefined;
@@ -768,7 +802,6 @@ export function createThreads({
     clearTimeout(idleTimers.get(id));
     const queued = busy(id);
     pending.set(id, (pending.get(id) ?? 0) + 1);
-    if (!queued) update(id, { status: 'working' });
     const item: UserItem = {
       id: randomUUID(),
       kind: 'user',
@@ -777,6 +810,8 @@ export function createThreads({
       ...(queued && { state: 'queued' }),
     };
     add(id, item);
+    // After the message is saved: the card says which one the thread works on.
+    if (!queued) update(id, { status: 'working' });
     const stops = stopCount(id);
     enqueue(id, () => turn(id, item, stops, files));
   }
@@ -1481,10 +1516,16 @@ export function reported(text: string) {
   const nothing = said !== undefined && /^nothing\.?$/i.test(said);
   const start = (said === undefined ? lines[0] : lines.slice(0, -1)[0]) ?? '';
   // The inbox shows it as plain text.
-  const plain = (said || start.replace(/^[#>*\s-]+/, '')).replace(/`|\*\*/g, '');
+  const shown = said ? unmarked(said) : plain(start);
   // `marked`: the answer ended with a REPORT line that said something.
-  return { nothing, marked: !!said, report: (nothing ? 'Nothing to report.' : plain).slice(0, 300) };
+  return { nothing, marked: !!said, report: (nothing ? 'Nothing to report.' : shown).slice(0, 300) };
 }
+
+// A line of Markdown as plain text: without its marks, and without what opens a heading, quote or list.
+const unmarked = (line: string) => line.replace(/`|\*\*/g, '');
+const plain = (line: string) => unmarked(line.replace(/^\s*(?:(?:#{1,6}|>|[-*+])\s+)*/, ''));
+const firstLine = (text = '') => text.trim().split('\n', 1)[0]?.trim() ?? '';
+const brief = (text?: string) => firstLine(text).slice(0, 200) || null;
 
 export function threadRoutes(t: Threads) {
   return new Hono()
