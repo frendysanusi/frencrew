@@ -67,51 +67,89 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
     ),
   );
   if (!tested) throw new Error('the Dockerfile does not name the versions to install');
-  // An image is named by what it is built from, so another choice of versions is another image.
-  const tagOf = (chosen: Versions) => {
+  // The tools the image can be built without: each has an `ARG TOOL_<ID>=1` in the Dockerfile.
+  const optional = [...dockerfile.matchAll(/^ARG TOOL_(\w+)=1$/gm)].map(([, id]) =>
+    (id as string).toLowerCase(),
+  );
+  const known = (ids: unknown) =>
+    Array.isArray(ids) ? [...new Set(ids.filter((id) => optional.includes(id)))].sort() : [];
+  // An image is named by what it is built from, so another choice of versions or tools is another image.
+  const tagOf = (chosen: Versions, left: string[]) => {
     const hash = createHash('sha256');
     for (const file of IMAGE_FILES) hash.update(readFileSync(join(SANDBOX_DIR, file)));
     if (JSON.stringify(chosen) !== JSON.stringify(tested)) hash.update(JSON.stringify(chosen));
+    if (left.length) hash.update(JSON.stringify(left));
     return `${IMAGE_REPO}:${hash.digest('hex').slice(0, 12)}`;
   };
   // What was chosen over the Dockerfile's versions, and what was installed before each update,
   // oldest first: a rollback goes back one update at a time.
-  const saved = (): { installed: Versions | null; history: Versions[] } => {
+  // `without`: the tools the user had left out of the image.
+  const saved = (): { installed: Versions | null; history: Versions[]; without: string[] } => {
     try {
       const kept = JSON.parse(readFileSync(versionsFile as string, 'utf8'));
       const history = Array.isArray(kept.history) ? kept.history.map(readVersions) : [];
-      return { installed: readVersions(kept.installed), history: history.filter((v: unknown) => v !== null) };
+      return {
+        installed: readVersions(kept.installed),
+        history: history.filter((v: unknown) => v !== null),
+        without: known(kept.without),
+      };
     } catch {
-      return { installed: null, history: [] };
+      return { installed: null, history: [], without: [] };
     }
   };
   const kept = saved();
   let installed = kept.installed ?? tested;
   let history = kept.history;
-  let image = tagOf(installed);
+  let without = kept.without;
+  let image = tagOf(installed, without);
   let building: Promise<string> | undefined;
   let imageState: 'missing' | 'building' | 'ready' | 'failed' = 'missing';
 
-  // Builds the image with other versions and uses it from then on: for new sandboxes, as the ones
-  // that run keep theirs. If it does not build, the image there was stays in use.
-  async function setVersions(chosen: Versions, earlier: Versions[]) {
-    const before = { installed, image };
+  // Builds the image with other versions or tools and uses it from then on: for new sandboxes,
+  // as the ones that run keep theirs. If it does not build, the image there was stays in use.
+  async function rebuild(chosen: Versions, earlier: Versions[], left = without) {
+    const before = { installed, without, image };
     installed = chosen;
-    image = tagOf(chosen);
+    without = left;
+    image = tagOf(chosen, left);
     building = undefined;
     try {
       await ensureImage();
     } catch (error) {
-      ({ installed, image } = before);
+      ({ installed, without, image } = before);
       building = undefined;
       await ensureImage().catch(() => {});
       throw error;
     }
     history = earlier;
     if (!versionsFile) return;
-    if (!history.length && JSON.stringify(chosen) === JSON.stringify(tested)) {
+    if (!history.length && !without.length && JSON.stringify(chosen) === JSON.stringify(tested)) {
       rmSync(versionsFile, { force: true });
-    } else writeFileSync(versionsFile, JSON.stringify({ installed, history }), { mode: 0o600 });
+    } else writeFileSync(versionsFile, JSON.stringify({ installed, history, without }), { mode: 0o600 });
+  }
+  const setVersions = (chosen: Versions, earlier: Versions[]) => rebuild(chosen, earlier);
+
+  // Leaves a tool out of the image, or puts it back.
+  const setTool = (id: string, wanted: boolean) => {
+    const left = known(wanted ? without.filter((other) => other !== id) : [...without, id]);
+    return optional.includes(id) && JSON.stringify(left) !== JSON.stringify(without)
+      ? rebuild(installed, history, left)
+      : Promise.resolve();
+  };
+
+  // What the image in use weighs: each of its layers with the command that made it, newest first,
+  // and `size`, their sum, which is what its files weigh. `disk`: what Docker says the image takes
+  // on disk, which is more where Docker also keeps a packed copy. Null while there is no image.
+  async function weigh() {
+    if (imageState !== 'ready') return null;
+    const [history, usage] = await Promise.all([
+      docker.getImage(image).history() as Promise<{ CreatedBy: string; Size: number }[]>,
+      (docker.df() as Promise<{ Images?: { RepoTags?: string[]; Size: number }[] }>).catch(() => null),
+    ]);
+    const layers = history.map((layer) => ({ by: layer.CreatedBy, size: layer.Size }));
+    const size = layers.reduce((sum, layer) => sum + layer.size, 0);
+    const disk = usage?.Images?.find((found) => found.RepoTags?.includes(image))?.Size ?? size;
+    return { size, disk, layers };
   }
 
   // Installs other versions, and remembers the ones there were.
@@ -149,7 +187,13 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
     if (existing.some((i) => i.RepoTags?.includes(image))) return image;
     const stream = await docker.buildImage(
       { context: SANDBOX_DIR, src: IMAGE_FILES },
-      { t: image, buildargs: installed },
+      {
+        t: image,
+        buildargs: {
+          ...installed,
+          ...Object.fromEntries(without.map((id) => [`TOOL_${id.toUpperCase()}`, '0'])),
+        },
+      },
     );
     await new Promise<void>((resolve, reject) =>
       docker.modem.followProgress(stream, (error: Error | null, output: { error?: string }[]) => {
@@ -835,6 +879,9 @@ done`;
     versions: () => ({ installed, previous: history.at(-1) ?? null }),
     update,
     rollback,
+    tools: () => ({ optional, without }),
+    setTool,
+    weigh,
     network,
     offline,
     loginVolume,

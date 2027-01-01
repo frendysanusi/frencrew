@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
-import type { SandboxVersions, Versions } from '../shared/types.ts';
+import type { ImageSize, SandboxVersions, Versions } from '../shared/types.ts';
 import { readVersions, type Sandboxes } from './sandbox.ts';
+import { breakdown, TOOLS, type ToolUsage } from './tools.ts';
 
 const REGISTRY = 'https://registry.npmjs.org';
 const CLAUDE_CODE = '@anthropic-ai/claude-code';
@@ -31,8 +32,9 @@ export async function latestVersions(get: typeof fetch = fetch): Promise<Version
 
 // `changed`: called once another image is in use, as it may offer other models.
 export function updateRoutes(
-  sb: Pick<Sandboxes, 'versions' | 'update' | 'rollback' | 'imageState'>,
+  sb: Pick<Sandboxes, 'versions' | 'update' | 'rollback' | 'imageState' | 'tools' | 'setTool' | 'weigh'>,
   changed: () => void,
+  usage?: ToolUsage,
 ) {
   const now = (): SandboxVersions => ({ ...sb.versions(), image: sb.imageState() });
   let building: Promise<void> | undefined;
@@ -68,6 +70,32 @@ export function updateRoutes(
           return c.json({ error: "Couldn't check for updates. Check your connection." }, 502);
         }
         const started = build(() => sb.update(newest));
+        return c.json(answer(started), started ? 200 : 409);
+      })
+      // What the image weighs and what of, with how often each tool was run.
+      .get('/tools', async (c) => {
+        const weighed = await sb.weigh();
+        const counted = usage?.read();
+        const size: ImageSize = {
+          image: sb.imageState(),
+          size: weighed?.size ?? null,
+          disk: weighed?.disk ?? null,
+          parts: breakdown(weighed?.layers ?? [], sb.tools().without).map((part) => ({
+            ...part,
+            ...(part.tool && (counted?.of(part.id) ?? { uses: 0, lastUsed: null })),
+          })),
+          since: counted?.since ?? null,
+        };
+        return c.json(size);
+      })
+      // Leaves a tool out of the image, or puts it back. Either way the image is built again.
+      .post('/tools/:id', async (c) => {
+        const id = c.req.param('id');
+        const { installed } = await c.req.json().catch(() => ({}));
+        if (!TOOLS.some((tool) => tool.id === id) || typeof installed !== 'boolean') {
+          return c.json({ error: 'No such tool.' }, 404);
+        }
+        const started = build(() => sb.setTool(id, installed));
         return c.json(answer(started), started ? 200 : 409);
       })
       // Undoes the last update. Again undoes the one before it.

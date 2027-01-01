@@ -126,6 +126,8 @@ type Deps = {
     Projects,
     'repos' | 'source' | 'identity' | 'free' | 'bring' | 'publish' | 'suggest' | 'tip' | 'since'
   >;
+  // Told each shell command an agent ran, once it has.
+  ran?: (command: string) => void;
   // Where uploaded files wait. Without it, nothing can be attached.
   uploads?: string;
   // The user's own skills a conversation gets: those for everywhere and those for its project.
@@ -134,6 +136,16 @@ type Deps = {
   stopMs?: number;
   uploadMs?: number;
 };
+
+// The shell command a finished tool card ran: as the CLI gave it, or else the card's title.
+function commandOf(item: { title: string; input?: string }) {
+  try {
+    const { command } = JSON.parse(item.input ?? '{}');
+    if (typeof command === 'string') return command;
+    if (Array.isArray(command)) return command.join(' ');
+  } catch {}
+  return item.title;
+}
 
 // Full access: nothing is asked. The thread still runs inside its sandbox.
 const allow = (request: PermissionRequest) =>
@@ -163,6 +175,7 @@ export function createThreads({
   codexSignedIn = async () => false,
   projects,
   uploads,
+  ran,
   skills,
   idleMs = IDLE_MS,
   stopMs = STOP_MS,
@@ -301,6 +314,7 @@ export function createThreads({
       const { item, delta } = change;
       // Two rows per item: where it sits in the timeline, then what it ended as.
       if (change.first || change.done) save(threadId, item);
+      if (change.done && item.kind === 'tool' && item.tool === 'execute') ran?.(commandOf(item));
       broadcast(
         delta ? { type: 'delta', threadId, itemId: item.id, ...delta } : { type: 'item', threadId, item },
       );

@@ -117,7 +117,8 @@ Threads never see each other's files or sessions.
 - One container per thread. It stops after 10 minutes idle. At most 3 run at once: a new one takes the place of an idle one, and waits only when all 3 are working.
 - Only these are mounted: the thread's workspace, the thread's CLI session data, the CLI login file and the skills (read-only). Never your home folder, `~/.ssh`, the Docker socket or other workspaces.
 - Runs as a non-root user. A sandbox may use up to half of Docker's memory and CPUs (at least 2 GB and 2 CPUs) and 4096 processes, so builds and test runs behave as they do outside it.
-- The image has what an agent expects on a developer's machine: git, Node with npm, pnpm and yarn, Python with pip and venv, a C toolchain, ripgrep, jq, curl, zip. Nothing can be installed system-wide at run time.
+- The image has what an agent expects on a developer's machine: git, Node with npm, pnpm and yarn, Python with pip and venv, a C toolchain, ripgrep, jq, curl, zip, and the version managers mise and uv, with which an agent installs the Node, Python or Go version a project asks for into its own home folder. Nothing can be installed system-wide at run time.
+- Every optional tool is a layer of its own. Settings shows what the image weighs, what each part of it weighs (the parts add up to the total), and how often agents ran each tool, and uninstalls or reinstalls a tool by rebuilding the image without or with it.
 
 **Credentials**
 - Claude and ChatGPT logins: you sign in through the official CLI, run inside a sandbox. The login is stored in a private Docker volume, and frencrew never reads it.

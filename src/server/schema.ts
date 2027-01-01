@@ -120,6 +120,14 @@ export const threadRepos = sqliteTable(
   (t) => [primaryKey({ columns: [t.threadId, t.dir] })],
 );
 
+// How often the agents ran each tool of the sandbox image, over every conversation there was.
+// The row with an empty `tool` only says since when this is counted.
+export const toolUses = sqliteTable('tool_uses', {
+  tool: text('tool').primaryKey(),
+  count: integer('count').notNull().default(0),
+  lastUsed: integer('last_used', { mode: 'timestamp_ms' }),
+});
+
 // Append-only timeline log. `seq` only goes up within a thread.
 export const events = sqliteTable(
   'events',
