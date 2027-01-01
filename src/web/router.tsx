@@ -1,6 +1,7 @@
 import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import type { JSX } from 'react';
 import { AutomationsPage } from './automations.tsx';
+import { BoardPage } from './board.tsx';
 import { HomePage } from './home.tsx';
 import { InboxPage } from './inbox.tsx';
 import { Layout } from './layout.tsx';
@@ -12,6 +13,7 @@ import { AssistantPage, ThreadPage } from './thread.tsx';
 const PAGES: Record<Section['path'], () => JSX.Element> = {
   '/assistant': AssistantPage,
   '/automations': AutomationsPage,
+  '/board': BoardPage,
   '/inbox': InboxPage,
   '/projects': ProjectsPage,
   '/settings': SettingsPage,
