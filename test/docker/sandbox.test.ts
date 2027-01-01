@@ -172,12 +172,11 @@ describe('sandbox lockdown', () => {
     expect(text).toMatch(/CapEff:\s+0+\n/);
   });
 
-  it('has the tools and the room an agent has on a developer machine', async () => {
-    const tools = 'git node npm pnpm yarn python3 python pip3 make gcc g++ rg jq curl unzip zip';
+  it('has the core tools and the room an agent has on a developer machine', async () => {
+    // What every sandbox has. Languages and other tools are added in Settings, one layer each.
+    const tools = 'git node npm yarn rg curl gh';
     const { output } = await sh(`for t in ${tools}; do command -v $t >/dev/null || echo "missing $t"; done`);
     expect(output.trim()).toBe('');
-    // A virtual environment is how Python packages are installed without root.
-    expect((await sh('python3 -m venv /tmp/venv && /tmp/venv/bin/pip --version')).code).toBe(0);
     // More processes at once than a test runner starts, which the old limit of 256 refused.
     expect((await sh('for i in $(seq 1 400); do sleep 2 & done; wait; echo all')).output.trim()).toBe('all');
     const { HostConfig } = await docker.getContainer(NAME).inspect();

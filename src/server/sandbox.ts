@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createWriteStream, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable, Transform, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import Docker from 'dockerode';
 import type { Cli, Versions } from '../shared/types.ts';
+import { toolLines, toolOf } from './tools.ts';
 
 const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
 export const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
@@ -67,75 +69,75 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
     ),
   );
   if (!tested) throw new Error('the Dockerfile does not name the versions to install');
-  // The tools the image can be built without: each has an `ARG TOOL_<ID>=1` in the Dockerfile.
-  const optional = [...dockerfile.matchAll(/^ARG TOOL_(\w+)=1$/gm)].map(([, id]) =>
-    (id as string).toLowerCase(),
-  );
-  const known = (ids: unknown) =>
-    Array.isArray(ids) ? [...new Set(ids.filter((id) => optional.includes(id)))].sort() : [];
+  // The tools as they are kept: what was typed for each, of those that still name a tool.
+  const known = (keys: unknown) =>
+    Array.isArray(keys) ? keys.filter((key): key is string => typeof key === 'string' && !!toolOf(key)) : [];
+  // The Dockerfile with the lines that install the tools that were added.
+  const dockerfileWith = (added: string[]) => dockerfile.replace(/^# @tools$/m, toolLines(added));
   // An image is named by what it is built from, so another choice of versions or tools is another image.
-  const tagOf = (chosen: Versions, left: string[]) => {
+  const tagOf = (chosen: Versions, added: string[]) => {
     const hash = createHash('sha256');
-    for (const file of IMAGE_FILES) hash.update(readFileSync(join(SANDBOX_DIR, file)));
+    hash.update(dockerfileWith(added));
+    for (const file of IMAGE_FILES)
+      if (file !== 'Dockerfile') hash.update(readFileSync(join(SANDBOX_DIR, file)));
     if (JSON.stringify(chosen) !== JSON.stringify(tested)) hash.update(JSON.stringify(chosen));
-    if (left.length) hash.update(JSON.stringify(left));
     return `${IMAGE_REPO}:${hash.digest('hex').slice(0, 12)}`;
   };
   // What was chosen over the Dockerfile's versions, and what was installed before each update,
   // oldest first: a rollback goes back one update at a time.
-  // `without`: the tools the user had left out of the image.
-  const saved = (): { installed: Versions | null; history: Versions[]; without: string[] } => {
+  // `tools`: the tools the user added to the image, in the order they were added.
+  const saved = (): { installed: Versions | null; history: Versions[]; tools: string[] } => {
     try {
       const kept = JSON.parse(readFileSync(versionsFile as string, 'utf8'));
       const history = Array.isArray(kept.history) ? kept.history.map(readVersions) : [];
       return {
         installed: readVersions(kept.installed),
         history: history.filter((v: unknown) => v !== null),
-        without: known(kept.without),
+        tools: known(kept.tools),
       };
     } catch {
-      return { installed: null, history: [], without: [] };
+      return { installed: null, history: [], tools: [] };
     }
   };
   const kept = saved();
   let installed = kept.installed ?? tested;
   let history = kept.history;
-  let without = kept.without;
-  let image = tagOf(installed, without);
+  let added = kept.tools;
+  let image = tagOf(installed, added);
   let building: Promise<string> | undefined;
   let imageState: 'missing' | 'building' | 'ready' | 'failed' = 'missing';
 
   // Builds the image with other versions or tools and uses it from then on: for new sandboxes,
   // as the ones that run keep theirs. If it does not build, the image there was stays in use.
-  async function rebuild(chosen: Versions, earlier: Versions[], left = without) {
-    const before = { installed, without, image };
+  async function rebuild(chosen: Versions, earlier: Versions[], tools = added) {
+    const before = { installed, added, image };
     installed = chosen;
-    without = left;
-    image = tagOf(chosen, left);
+    added = tools;
+    image = tagOf(chosen, tools);
     building = undefined;
     try {
       await ensureImage();
     } catch (error) {
-      ({ installed, without, image } = before);
+      ({ installed, added, image } = before);
       building = undefined;
       await ensureImage().catch(() => {});
       throw error;
     }
     history = earlier;
     if (!versionsFile) return;
-    if (!history.length && !without.length && JSON.stringify(chosen) === JSON.stringify(tested)) {
+    if (!history.length && !added.length && JSON.stringify(chosen) === JSON.stringify(tested)) {
       rmSync(versionsFile, { force: true });
-    } else writeFileSync(versionsFile, JSON.stringify({ installed, history, without }), { mode: 0o600 });
+    } else {
+      writeFileSync(versionsFile, JSON.stringify({ installed, history, tools: added }), { mode: 0o600 });
+    }
   }
   const setVersions = (chosen: Versions, earlier: Versions[]) => rebuild(chosen, earlier);
 
-  // Leaves a tool out of the image, or puts it back.
-  const setTool = (id: string, wanted: boolean) => {
-    const left = known(wanted ? without.filter((other) => other !== id) : [...without, id]);
-    return optional.includes(id) && JSON.stringify(left) !== JSON.stringify(without)
-      ? rebuild(installed, history, left)
-      : Promise.resolve();
-  };
+  // Builds the image with another list of tools.
+  const setTools = (tools: string[]) =>
+    JSON.stringify(known(tools)) === JSON.stringify(added)
+      ? Promise.resolve()
+      : rebuild(installed, history, known(tools));
 
   // What the image in use weighs: each of its layers with the command that made it, newest first,
   // and `size`, their sum, which is what its files weigh. `disk`: what Docker says the image takes
@@ -185,22 +187,24 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
   async function buildImage() {
     const existing = await docker.listImages({ filters: { reference: [IMAGE_REPO] } });
     if (existing.some((i) => i.RepoTags?.includes(image))) return image;
-    const stream = await docker.buildImage(
-      { context: SANDBOX_DIR, src: IMAGE_FILES },
-      {
-        t: image,
-        buildargs: {
-          ...installed,
-          ...Object.fromEntries(without.map((id) => [`TOOL_${id.toUpperCase()}`, '0'])),
-        },
-      },
-    );
-    await new Promise<void>((resolve, reject) =>
-      docker.modem.followProgress(stream, (error: Error | null, output: { error?: string }[]) => {
-        const failed = error?.message ?? output.find((o) => o.error)?.error;
-        failed ? reject(new Error(failed)) : resolve();
-      }),
-    );
+    // The Dockerfile is written for the tools that were added, so it is built from a copy.
+    const context = mkdtempSync(join(tmpdir(), 'frencrew-image-'));
+    for (const file of IMAGE_FILES) copyFileSync(join(SANDBOX_DIR, file), join(context, file));
+    writeFileSync(join(context, 'Dockerfile'), dockerfileWith(added));
+    try {
+      const stream = await docker.buildImage(
+        { context, src: IMAGE_FILES },
+        { t: image, buildargs: installed },
+      );
+      await new Promise<void>((resolve, reject) =>
+        docker.modem.followProgress(stream, (error: Error | null, output: { error?: string }[]) => {
+          const failed = error?.message ?? output.find((o) => o.error)?.error;
+          failed ? reject(new Error(failed)) : resolve();
+        }),
+      );
+    } finally {
+      rmSync(context, { recursive: true, force: true });
+    }
     for (const old of existing.flatMap((i) => i.RepoTags ?? []).filter((t) => t !== image)) {
       await docker
         .getImage(old)
@@ -879,8 +883,8 @@ done`;
     versions: () => ({ installed, previous: history.at(-1) ?? null }),
     update,
     rollback,
-    tools: () => ({ optional, without }),
-    setTool,
+    tools: () => added,
+    setTools,
     weigh,
     network,
     offline,
