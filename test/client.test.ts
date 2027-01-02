@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Thread } from '../src/shared/types.ts';
-import { useStore } from '../src/web/client.ts';
+import type { Thread, TimelineItem } from '../src/shared/types.ts';
+import { openRequests, useStore } from '../src/web/client.ts';
 import { news } from '../src/web/notify.ts';
 
 const thread = (id: string): Thread => ({
@@ -80,6 +80,40 @@ describe('store', () => {
     await http.answer(200, [thread('new')]);
     await loading;
     expect(useStore.getState().threads.map((t) => t.id)).toEqual(['new']);
+  });
+
+  it('finds the requests that still wait for an answer', () => {
+    const asked: TimelineItem = {
+      id: 'r2',
+      kind: 'request',
+      toolId: 't1',
+      title: 'rm -rf build',
+      options: [],
+    };
+    const items: TimelineItem[] = [
+      { id: 'u1', kind: 'user', text: 'clean up' },
+      { id: 'r1', kind: 'request', title: 'rm -rf dist', options: [], answer: 'Allowed' },
+      asked,
+      { id: 'r3', kind: 'request', title: 'Which one?', questions: [] },
+    ];
+    expect(openRequests(items).map((r) => r.id)).toEqual(['r2', 'r3']);
+    // Answered elsewhere: the answer arrives as the same item, and the request is closed.
+    useStore.setState({ timelines: { a: items } });
+    useStore.getState().receive({ type: 'item', threadId: 'a', item: { ...asked, answer: 'Denied' } });
+    expect(openRequests(useStore.getState().timelines.a ?? []).map((r) => r.id)).toEqual(['r3']);
+  });
+
+  it('does not bring an answered request back when two pages read the thread at once', async () => {
+    const http = slowFetch();
+    const asked: TimelineItem = { id: 'r1', kind: 'request', title: 'rm -rf dist', options: [] };
+    const snapshot = { thread: { ...thread('a'), status: 'needs_you' }, items: [asked] };
+    // Home reads it for the request, and the conversation's own page reads it when it is opened.
+    const reads = [useStore.getState().loadThread('a'), useStore.getState().loadThread('a')];
+    await http.answer(200, snapshot);
+    useStore.getState().receive({ type: 'item', threadId: 'a', item: { ...asked, answer: 'Allowed' } });
+    await http.answer(200, snapshot);
+    await Promise.all(reads);
+    expect(openRequests(useStore.getState().timelines.a ?? [])).toEqual([]);
   });
 
   it('has news when a conversation needs the user or its work ended, and not otherwise', () => {

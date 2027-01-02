@@ -20,7 +20,7 @@ import { Streamdown } from 'streamdown';
 import { Badge } from '@/components/ui/badge.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import type { RequestAnswer, TimelineItem } from '../shared/types.ts';
-import { api } from './client.ts';
+import { api, openRequests } from './client.ts';
 
 type Tool = Extract<TimelineItem, { kind: 'tool' }>;
 type Request = Extract<TimelineItem, { kind: 'request' }>;
@@ -43,7 +43,9 @@ const KINDS: Record<string, LucideIcon> = {
 export const queued = (item: TimelineItem) => item.kind === 'user' && item.state === 'queued';
 
 // A conversation's items, in order. A request about a tool call is shown inside that call's card.
-export function Timeline({ items, threadId }: { items: TimelineItem[]; threadId: string }) {
+// `waiting`: only what still waits for an answer, each request with the call it is about.
+export function Timeline(props: { items: TimelineItem[]; threadId: string; waiting?: boolean }) {
+  const { items, threadId } = props;
   // The requests shown inside each tool call's card, worked out once per change to the items.
   const inside = useMemo(() => {
     const found = new Map<string, Request[]>();
@@ -61,8 +63,13 @@ export function Timeline({ items, threadId }: { items: TimelineItem[]; threadId:
     return found;
   }, [items]);
   const merged = new Set([...inside.values()].flat());
+  const asks = (item: TimelineItem) =>
+    item.kind === 'tool'
+      ? openRequests(inside.get(item.id) ?? []).length > 0
+      : openRequests([item]).length > 0;
   return items
     .filter((item) => !queued(item) && !(item.kind === 'request' && merged.has(item)))
+    .filter((item) => !props.waiting || asks(item))
     .map((item) =>
       item.kind === 'tool' ? (
         <ToolCard key={item.id} item={item} threadId={threadId} requests={inside.get(item.id) ?? []} />

@@ -2,10 +2,11 @@ import { Link } from '@tanstack/react-router';
 import { ArrowRight, Check } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Thread } from '../shared/types.ts';
-import { useStore } from './client.ts';
+import { openRequests, useStore } from './client.ts';
 import { ago, BrandMark, listed } from './sidebar.tsx';
 import { useSignInStatus } from './signin.tsx';
 import { NewThread, threadLink } from './thread.tsx';
+import { Timeline } from './timeline.tsx';
 
 const greeting = (hour: number) =>
   hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
@@ -81,8 +82,9 @@ export function HomePage() {
           <h2 className="mb-2 text-sm font-medium">Waiting for you</h2>
           <ul className="flex flex-col gap-2">
             {waiting.map((thread) => (
-              <li key={thread.id}>
+              <li key={thread.id} className="flex flex-col gap-2">
                 <ThreadCard thread={thread} where={where(thread)} now={now} urgent />
+                <Asked thread={thread} />
               </li>
             ))}
           </ul>
@@ -112,6 +114,25 @@ export function HomePage() {
         </section>
       )}
     </div>
+  );
+}
+
+// What a waiting conversation asks, answered without opening it. Only its page marks it read.
+function Asked({ thread }: { thread: Thread }) {
+  const items = useStore((s) => s.timelines[thread.id]);
+  const loadThread = useStore((s) => s.loadThread);
+  // A timeline is kept up to date only once it has been read. A read that failed is tried again
+  // when the conversation next changes.
+  const unknown = items === undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: also runs when the conversation changes
+  useEffect(() => {
+    if (unknown) void loadThread(thread.id);
+  }, [thread.id, thread.updatedAt, unknown, loadThread]);
+  if (!openRequests(items ?? []).length) return null;
+  return (
+    <fieldset aria-label={`Asked in ${thread.title}`} className="ml-4 flex min-w-0 flex-col gap-2">
+      <Timeline items={items ?? []} threadId={thread.id} waiting />
+    </fieldset>
   );
 }
 
