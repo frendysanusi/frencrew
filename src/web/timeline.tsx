@@ -34,6 +34,7 @@ const KINDS: Record<string, LucideIcon> = {
   read: FileText,
   search: Search,
   fetch: Globe,
+  browser: Globe,
   think: Brain,
   delete: Trash2,
   move: FolderInput,

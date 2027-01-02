@@ -77,6 +77,7 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 |---|---|---|
 | Files | Read-only · Read-write | Read-write |
 | Network | Open (LAN and host blocked) · Offline | Open |
+| Browser | Off · Local only (apps running in the sandbox) · Any website | Local only, or what you choose in Settings |
 | Approvals | Ask first (Claude only) · Auto (Claude only) · Full access | Auto (Claude), Full access (Codex) |
 
 Threads never see each other's files. They see each other's conversation only inside one project, as read-only transcripts; automation runs and Assistant threads see none and show none.
@@ -110,6 +111,10 @@ Threads never see each other's files. They see each other's conversation only in
 **Plan usage**
 26. The sidebar shows how much of your Claude and ChatGPT plans is left: per CLI the limit closest to running out, and on a click every limit with when it resets. Each CLI reports it itself, with no model turn ([S9](SPIKES.md#s9-plan-usage)).
 
+**Browser**
+27. A tool you add in Settings. The agent opens pages, clicks, types and takes screenshots. Only the browser is limited by its setting: with Network open, the agent can still fetch a website itself.
+28. It starts signed out everywhere, and never gets your Claude, ChatGPT or GitHub login.
+
 ## Rules
 
 **Terms of service (never broken)**
@@ -127,6 +132,7 @@ Threads never see each other's files. They see each other's conversation only in
 - A project is cloned into the sandbox, never mounted. A mounted repo would let an agent's mistake delete work you have not committed, read files git ignores (`.env`), and write git hooks or config that later run on the host. Instructions to the agent lower the odds of that and cannot rule it out; a copy can.
 - One container per thread. It stops after 10 minutes idle. At most 3 run at once: a new one takes the place of an idle one, and waits only when all 3 are working.
 - Only these are mounted: the thread's workspace, the thread's CLI session data, the CLI login file, the skills (read-only) and, in a project, the transcripts of that project's threads (read-only). Never your home folder, `~/.ssh`, the Docker socket or other workspaces.
+- The browser runs in a container of its own that shares only the sandbox's network: no workspace, no logins, no home folder. Chromium's own sandbox is off, as it needs rights no container of ours has. Firewall rules for the browser's user keep it to its setting, and the agent cannot start another Chromium from the image.
 - Runs as a non-root user. A sandbox may use up to half of Docker's memory and CPUs (at least 2 GB and 2 CPUs) and 4096 processes, so builds and test runs behave as they do outside it.
 - The image starts with git, Node with npm and yarn, ripgrep, curl and the GitHub CLI. Everything else is a tool you add in Settings: Python, a C toolchain, jq, zip, pnpm, uv, mise, or any language mise installs (`go`, `rust@1.83`, `java@21`). It is installed into the image, for every conversation. Nothing can be installed system-wide at run time; with mise or uv added, an agent can still install a version for itself, into its own home folder.
 - Every added tool is a layer of its own. Settings shows what the image weighs, what each part of it weighs (the parts add up to the total), and how often agents ran each tool, and uninstalls a tool by rebuilding the image without it.

@@ -29,10 +29,11 @@ import {
   type FormRequest,
   type PermissionRequest,
 } from './acp.ts';
+import { browserStep, browserTool } from './browser.ts';
 import { MAX_DIFF, parseDiff } from './diff.ts';
 import { claudeLimits, codexLimits } from './limits.ts';
 import { ProjectError, type Projects } from './projects.ts';
-import type { Sandboxes } from './sandbox.ts';
+import { BROWSER_PORT, type Sandboxes } from './sandbox.ts';
 import * as schema from './schema.ts';
 import { createShared, fileOf, titleOf } from './shared.ts';
 import { type Change, cap, finish, newTurn, readQuestions, type Turn, translate } from './translate.ts';
@@ -65,6 +66,14 @@ type Harness = keyof typeof HARNESS;
 // other modes need it. So it always runs in this one, inside ours.
 const CODEX_MODE = 'agent-full-access';
 const SESSION = { cwd: '/workspace', mcpServers: [] };
+// The agent's tools for its browser. What they write goes to /tmp, as the workspace is the user's.
+const BROWSER = {
+  command: 'playwright-mcp',
+  args: ['--cdp-endpoint', `http://127.0.0.1:${BROWSER_PORT}`, '--output-dir', '/tmp/browser'],
+};
+const WITH_BROWSER = { ...SESSION, mcpServers: [{ name: 'browser', ...BROWSER, env: [] }] };
+export const isBrowser = (value: unknown): value is Thread['browser'] =>
+  value === 'off' || value === 'local' || value === 'any';
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const VALUE = /^[\w.[\]-]{1,64}$/;
 const MAX_MESSAGE = 100_000;
@@ -320,6 +329,7 @@ export function createThreads({
     approvals: row.approvals,
     files: row.files,
     network: row.network,
+    browser: row.browser,
     projectId: row.projectId,
     branch: row.branch,
     automationId: row.automationId,
@@ -392,7 +402,10 @@ export function createThreads({
       if (change.first || change.done) save(threadId, item);
       // Also for what is not saved yet: an answer that is still being written is shared as far as it is.
       touch(threadId);
-      if (change.done && item.kind === 'tool' && item.tool === 'execute') ran?.(commandOf(item));
+      if (change.done && item.kind === 'tool') {
+        if (item.tool === 'execute') ran?.(commandOf(item));
+        if (item.tool === 'browser') ran?.('browser');
+      }
       broadcast(
         delta ? { type: 'delta', threadId, itemId: item.id, ...delta } : { type: 'item', threadId, item },
       );
@@ -558,11 +571,13 @@ export function createThreads({
   async function permit(id: string, request: PermissionRequest, withdrawn: AbortSignal) {
     if (gone(id)) return null;
     if (find(id)?.approvals === 'full') return allow(request);
+    const title = typeof request.toolCall?.title === 'string' ? request.toolCall.title : 'this action';
+    const step = browserTool(title);
     const item: RequestItem = {
       id: randomUUID(),
       kind: 'request',
       toolId: typeof request.toolCall?.toolCallId === 'string' ? request.toolCall.toolCallId : undefined,
-      title: cap(typeof request.toolCall?.title === 'string' ? request.toolCall.title : 'this action'),
+      title: cap(step ? browserStep(step, request.toolCall?.rawInput) : title),
       options: request.options.map((o) => ({
         id: o.optionId,
         name: typeof o.name === 'string' ? cap(o.name) : o.kind,
@@ -720,19 +735,25 @@ export function createThreads({
       container,
       { home, workspace: work },
       true,
-      { readOnly: row.files === 'read_only', offline: row.network === 'offline' },
+      {
+        readOnly: row.files === 'read_only',
+        offline: row.network === 'offline',
+        ...(row.browser !== 'off' && { browser: row.browser }),
+      },
       skills?.(row.projectId) ?? [],
       conversations(row),
     );
     alive();
+    const browser = row.browser !== 'off' && sb.hasBrowser();
     await sb.start(container);
     const proxy = row.network === 'offline' ? await sb.ensureProxy() : undefined;
     alive();
-    return { container, login, proxy, alive };
+    return { container, login, proxy, browser, alive };
   }
 
   async function launch(row: Row, aborted: () => boolean): Promise<Live> {
-    const { container, login, proxy, alive } = await boot(row, aborted);
+    const { container, login, proxy, browser, alive } = await boot(row, aborted);
+    const session = browser ? WITH_BROWSER : SESSION;
     const { harness } = row;
     const acp = await connect(
       container,
@@ -754,7 +775,7 @@ export function createThreads({
     let started: Record<string, unknown> = {};
     if (sessionId) {
       try {
-        started = await acp.call('session/resume', { sessionId, ...SESSION });
+        started = await acp.call('session/resume', { sessionId, ...session });
       } catch (error) {
         if (!(error instanceof AcpError)) throw error;
         sessionId = null;
@@ -768,7 +789,7 @@ export function createThreads({
       }
     }
     if (!sessionId) {
-      started = await acp.call('session/new', SESSION);
+      started = await acp.call('session/new', session);
       sessionId = String(started.sessionId);
       alive();
       update(row.id, { sessionId });
@@ -1147,6 +1168,7 @@ export function createThreads({
     approvals?: unknown;
     files?: unknown;
     network?: unknown;
+    browser?: unknown;
     projectId?: unknown;
     branch?: unknown;
     // In a project that is a folder of repos: the branch for a repo, by its place in the folder.
@@ -1164,6 +1186,8 @@ export function createThreads({
     if (access !== 'read_write' && access !== 'read_only')
       throw new ThreadError(400, 'Pick a files setting.');
     if (network !== 'open' && network !== 'offline') throw new ThreadError(400, 'Pick a network setting.');
+    const { browser = 'local' } = input;
+    if (!isBrowser(browser)) throw new ThreadError(400, 'Pick a browser setting.');
     if (typeof model !== 'string' || !VALUE.test(model)) throw new ThreadError(400, 'Pick a model.');
     if (effort != null && (typeof effort !== 'string' || !VALUE.test(effort))) {
       throw new ThreadError(400, 'Pick a reasoning level.');
@@ -1218,6 +1242,7 @@ export function createThreads({
         approvals,
         files: access,
         network,
+        browser,
         status: 'working',
       })
       .returning()
@@ -1406,10 +1431,11 @@ export function createThreads({
         await killing.get(id);
         await takeSlot(id, closed);
         sessions.delete(id);
-        const { container } = await boot(row, closed);
+        const { container, browser } = await boot(row, closed);
         const claude = ['claude', '--resume', row.sessionId as string];
         claude.push('--permission-mode', MODE[row.approvals], '--model', row.model);
         if (row.effort) claude.push('--effort', row.effort);
+        if (browser) claude.push('--mcp-config', JSON.stringify({ mcpServers: { browser: BROWSER } }));
         await sb.startTerminal(container, claude, size);
         if (closed()) throw new Stopped();
         add(id, { id: randomUUID(), kind: 'notice', text: 'Terminal session' });
@@ -1579,7 +1605,12 @@ export function createThreads({
     );
     if (!claude && !codex) throw failures[0] ?? new ThreadError(409, signInFirst('claude'));
     for (const error of failures) console.error(`options: ${(error as Error).message}`);
-    return { models: claude?.models ?? [], efforts: claude?.efforts ?? [], ...(codex && { codex }) };
+    return {
+      models: claude?.models ?? [],
+      efforts: claude?.efforts ?? [],
+      ...(codex && { codex }),
+      browser: sb.hasBrowser(),
+    };
   }
 
   // Asks the CLI for its plan's limits, in a throwaway sandbox. Its adapter answers the command

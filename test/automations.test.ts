@@ -55,7 +55,12 @@ function setup(db = openDb(mkdtempSync(join(tmpdir(), 'frencrew-automations-')))
 describe('automations', () => {
   it('runs on its day at its time, once, as a thread that carries its name and settings', async () => {
     const t = setup();
-    const { body } = await t.call('POST', '', { ...DAILY, approvals: 'full', network: 'offline' });
+    const { body } = await t.call('POST', '', {
+      ...DAILY,
+      approvals: 'full',
+      network: 'offline',
+      browser: 'off',
+    });
     await t.automations.tick();
     await t.automations.tick();
     // A restart inside the same minute.
@@ -70,6 +75,7 @@ describe('automations', () => {
         model: 'haiku',
         approvals: 'full',
         network: 'offline',
+        browser: 'off',
         projectId: null,
       }),
     ]);

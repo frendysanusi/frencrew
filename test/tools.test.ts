@@ -152,6 +152,7 @@ describe('sandbox tools', () => {
       versions: () => ({ installed: {}, previous: null }),
       imageState: () => (ready ? 'ready' : 'building'),
       tools: () => added,
+      hasBrowser: () => added.includes('browser'),
       weigh: async () => (ready ? { size: TOTAL, disk: 2_000_000_000, layers: LAYERS } : null),
       setTools: async (tools: string[]) => {
         added = tools;
@@ -183,7 +184,7 @@ describe('sandbox tools', () => {
     expect(size.parts.find((p) => p.id === 'python')).toMatchObject({ uses: 0, lastUsed: null });
     expect(size.parts.find((p) => p.id === 'base')).not.toHaveProperty('uses');
     // What can still be added by name: the presets that are not installed.
-    expect(size.available.map((tool) => tool.id)).toEqual(['build', 'jq', 'zip', 'pnpm', 'uv']);
+    expect(size.available.map((tool) => tool.id)).toEqual(['build', 'jq', 'zip', 'pnpm', 'uv', 'browser']);
 
     expect((await call('POST', '', { tool: 'rust@1.83' })).status).toBe(200);
     await new Promise((r) => setTimeout(r, 5));

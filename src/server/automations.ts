@@ -4,7 +4,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { Hono } from 'hono';
 import type { Automation, Automations as Listed } from '../shared/types.ts';
 import * as schema from './schema.ts';
-import { ThreadError, type Threads, VALUE } from './threads.ts';
+import { isBrowser, ThreadError, type Threads, VALUE } from './threads.ts';
 
 const { automations, automationRuns, projects } = schema;
 // The most runs that may start in a day, over all automations.
@@ -88,6 +88,8 @@ export function createAutomations({ db, threads, now = () => new Date(), tickMs 
     if (network !== 'open' && network !== 'offline') {
       throw new AutomationError(400, 'Pick a network setting.');
     }
+    const browser = given('browser') ?? base?.browser ?? 'local';
+    if (!isBrowser(browser)) throw new AutomationError(400, 'Pick a browser setting.');
     const days = input.days === undefined ? base?.days.split(',').map(Number) : input.days;
     const weekdays = Array.isArray(days) ? [...new Set(days)].sort() : [];
     if (!weekdays.length || !weekdays.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)) {
@@ -109,6 +111,7 @@ export function createAutomations({ db, threads, now = () => new Date(), tickMs 
       approvals: approvals as Row['approvals'],
       files: files as Row['files'],
       network: network as Row['network'],
+      browser,
       days: weekdays.join(','),
       time,
       enabled,
@@ -195,6 +198,7 @@ export function createAutomations({ db, threads, now = () => new Date(), tickMs 
         approvals: row.approvals,
         files: row.files,
         network: row.network,
+        browser: row.browser,
         projectId: row.projectId,
         branch: row.branch,
       });

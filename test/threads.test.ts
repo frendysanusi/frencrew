@@ -145,6 +145,8 @@ function fakeSandboxes(
     removeMs?: number;
     refuseMode?: boolean;
     proxy?: string;
+    // The image has a browser.
+    browser?: boolean;
     syncMs?: number;
     // A home whose login cannot be copied from the second time on, which is the copy back.
     noCopyBack?: string;
@@ -220,6 +222,7 @@ function fakeSandboxes(
       if (v.workspace) volumes.add(v.workspace);
     },
     start: async () => {},
+    hasBrowser: () => opts.browser ?? false,
     ensureProxy: async () => opts.proxy ?? '10.0.0.2',
     // The helper that copies the repo runs under the thread's own container name.
     seed: async (name: string, workspace: string, _bundle: unknown, repo: object) => {
@@ -1099,10 +1102,10 @@ describe('threads API', () => {
     const { id } = (await res.json()) as { id: string };
     const { thread } = await t.settled(id);
     expect(thread).toMatchObject({ files: 'read_only', network: 'offline' });
-    expect(t.access).toEqual([{ readOnly: true, offline: true }]);
+    expect(t.access).toEqual([{ readOnly: true, offline: true, browser: 'local' }]);
 
     await t.settled((await t.create()).id);
-    expect(t.access.at(-1)).toEqual({ readOnly: false, offline: false });
+    expect(t.access.at(-1)).toEqual({ readOnly: false, offline: false, browser: 'local' });
     expect((await t.call('POST', '', { ...body, files: 'some' })).status).toBe(400);
 
     // The offline proxy came back at another address: the sandbox's rules point at the old one.
@@ -1112,6 +1115,38 @@ describe('threads API', () => {
     expect(t.calls.map((c) => c.method)).toContain('session/resume');
     expect(t.access).toHaveLength(3);
     expect((await t.call('POST', '', { ...body, network: 'lan' })).status).toBe(400);
+  });
+
+  it('gives the agent a browser when the sandbox has one and the conversation allows it', async () => {
+    const t = setup(fakeSandboxes({ browser: true }));
+    const body = { text: 'hi', model: 'haiku', approvals: 'full' };
+    const start = async (browser?: string) => {
+      const { id } = (await (await t.call('POST', '', { ...body, browser })).json()) as { id: string };
+      const { thread } = await t.settled(id);
+      const session = t.calls.findLast((c) => c.method === 'session/new')?.params;
+      const servers = ((session?.mcpServers ?? []) as { name: string }[]).map((server) => server.name);
+      return { id, browser: thread.browser, access: t.access.at(-1), servers };
+    };
+    const files = { readOnly: false, offline: false };
+    const plain = await start();
+    expect(plain).toMatchObject({ browser: 'local', access: { ...files, browser: 'local' } });
+    expect(plain.servers).toEqual(['browser']);
+    expect(await start('any')).toMatchObject({ access: { ...files, browser: 'any' }, servers: ['browser'] });
+    const off = await start('off');
+    expect(off.access).toEqual(files);
+    expect(off.servers).toEqual([]);
+    expect((await t.call('POST', '', { ...body, browser: 'lan' })).status).toBe(400);
+
+    // The terminal is told of it in Claude's own way.
+    await t.call('POST', `/${plain.id}/terminal`, {});
+    await t.call('POST', `/${off.id}/terminal`, {});
+    const [withOne, without] = t.log.filter((l) => l.startsWith('terminal') && l.includes('claude'));
+    expect(withOne).toContain('--mcp-config {"mcpServers":{"browser":');
+    expect(without).not.toContain('--mcp-config');
+
+    // Without one in the image, nothing is promised to the agent.
+    t.opts.browser = false;
+    expect((await start('any')).servers).toEqual([]);
   });
 
   it("clones the project's branch into a project thread's workspace, once", async () => {

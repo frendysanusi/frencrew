@@ -16,6 +16,7 @@ const thread = (values: Partial<Thread> = {}): Thread => ({
   approvals: 'auto',
   files: 'read_write',
   network: 'open',
+  browser: 'local',
   projectId: 'p1',
   branch: 'main',
   automationId: null,
