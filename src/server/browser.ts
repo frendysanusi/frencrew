@@ -1,26 +1,23 @@
 type Input = Record<string, unknown>;
 
+// The browser tool a call is of, by the name its CLI gives the call, which must be the whole title:
+// a shell command may have such a name somewhere in it.
+export const browserTool = (title: string) => /^mcp__browser__browser_([a-z_]+)$/.exec(title)?.[1];
+
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
-const named = (verb: string, what: unknown) => `${verb} ${text(what) || 'an element'}`;
+// Without what follows the path, which may hold a token.
+const place = (url: unknown) => text(url).replace(/[?#].*$/s, '');
+const input = (given: unknown) => (given && typeof given === 'object' ? given : {}) as Input;
 
-// The browser tool a call is of, from the title its CLI gives it. Claude writes
-// `mcp__browser__browser_click`, and Codex puts other marks between the same names.
-export const browserTool = (title: string) =>
-  /(?:^|[^a-z])browser[^a-z]+browser_([a-z_]+)$/.exec(title.trim())?.[1];
-
-// A browser step in words. It is also what the user is asked to allow, so what it would send or
-// run is in it.
+// A browser step in a few words, for its card. Without what was typed or run, as other
+// conversations of the project read these.
 export function browserStep(tool: string, given: unknown): string {
-  const outer = (given && typeof given === 'object' ? given : {}) as Input;
-  // Codex puts what the tool was given inside what it says of the call.
-  const input = (outer.arguments && typeof outer.arguments === 'object' ? outer.arguments : outer) as Input;
+  const { url, element, key } = input(given);
   switch (tool) {
     case 'navigate':
-      return `Open ${text(input.url) || 'a page'}`;
+      return `Open ${place(url) || 'a page'}`;
     case 'navigate_back':
       return 'Go back';
-    case 'take_screenshot':
-      return 'Take a screenshot';
     case 'snapshot':
       return 'Read the page';
     case 'console_messages':
@@ -29,26 +26,31 @@ export function browserStep(tool: string, given: unknown): string {
     case 'network_request':
       return 'Read the network log';
     case 'click':
-      return named('Click', input.element ?? input.target);
+      return `Click ${text(element) || 'an element'}`;
     case 'hover':
-      return named('Point at', input.element ?? input.target);
+      return `Point at ${text(element) || 'an element'}`;
     case 'type':
-      return `Type "${text(input.text)}" in ${text(input.element ?? input.target) || 'a field'}`;
+      return `Type in ${text(element) || 'a field'}`;
     case 'press_key':
-      return `Press ${text(input.key) || 'a key'}`;
-    case 'wait_for':
-      return 'Wait for the page';
-    case 'close':
-      return 'Close the page';
-    case 'resize':
-      return `Resize to ${input.width} × ${input.height}`;
+      return text(key).length > 1 ? `Press ${text(key)}` : 'Press a key';
     case 'evaluate':
+      return 'Run a script on the page';
+    // By the browser's driver, which runs beside the agent and can do what the agent can.
     case 'run_code_unsafe':
-      return `Run a script: ${text(input.function ?? input.code)}`;
+      return 'Run a script in the sandbox';
     default: {
       const words = tool.replaceAll('_', ' ');
-      const rest = Object.keys(input).length ? `: ${JSON.stringify(input)}` : '';
-      return `${words.charAt(0).toUpperCase()}${words.slice(1)}${rest}`;
+      return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
     }
   }
+}
+
+// The same step as the user is asked to allow it: with everything it was given that the few words
+// leave out.
+export function browserAsk(tool: string, given: unknown): string {
+  const step = browserStep(tool, given);
+  const rest = Object.entries(input(given))
+    .filter(([, value]) => !(typeof value === 'string' && step.endsWith(` ${value}`)))
+    .map(([name, value]) => `${name}: ${JSON.stringify(value)}`);
+  return [step, ...rest].join('\n');
 }

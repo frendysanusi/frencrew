@@ -1,28 +1,42 @@
 import { describe, expect, it } from 'vitest';
-import { browserStep, browserTool } from '../src/server/browser.ts';
+import { browserAsk, browserStep, browserTool } from '../src/server/browser.ts';
+import { transcript } from '../src/server/shared.ts';
 import { newTurn, translate } from '../src/server/translate.ts';
+import type { Thread } from '../src/shared/types.ts';
 
 describe('browser steps', () => {
-  it('knows a browser tool by either CLI, and no other', () => {
+  it('knows a browser tool, and takes no command for one', () => {
     expect(browserTool('mcp__browser__browser_take_screenshot')).toBe('take_screenshot');
-    expect(browserTool('mcp.browser.browser_click')).toBe('click');
-    expect(browserTool('browser/browser_click')).toBe('click');
-    for (const other of ['cat browser_click', 'mcp__files__read', 'open browser']) {
+    for (const other of [
+      'cat browser/browser_click',
+      'rm x; mcp__browser__browser_click',
+      'mcp__files__read',
+    ]) {
       expect(browserTool(other)).toBeUndefined();
     }
   });
 
-  it('says what a step would send or run, as the user may be asked to allow it', () => {
-    expect(browserStep('navigate', { url: 'http://localhost:3000' })).toBe('Open http://localhost:3000');
-    expect(browserStep('navigate', { server: 'browser', arguments: { url: 'http://a' } })).toBe(
-      'Open http://a',
+  it('names a step in a few words, without what was typed or run', () => {
+    expect(browserStep('navigate', { url: 'http://localhost:3000/a?token=s3cret#x' })).toBe(
+      'Open http://localhost:3000/a',
     );
-    expect(browserStep('type', { element: 'Email', text: 'me@a.b' })).toBe('Type "me@a.b" in Email');
-    expect(browserStep('evaluate', { function: '() => 1' })).toBe('Run a script: () => 1');
-    expect(browserStep('file_upload', { paths: ['/workspace/a'] })).toBe(
-      'File upload: {"paths":["/workspace/a"]}',
-    );
+    expect(browserStep('type', { element: 'Password', text: 's3cret' })).toBe('Type in Password');
+    expect(browserStep('fill_form', { fields: [{ name: 'Password', value: 's3cret' }] })).toBe('Fill form');
+    expect(browserStep('evaluate', { function: 's3cret' })).toBe('Run a script on the page');
     expect(browserStep('click', undefined)).toBe('Click an element');
+  });
+
+  it('asks to allow a step with all that it would do', () => {
+    expect(browserAsk('click', { element: 'Save', target: 'e2' })).toBe('Click Save\ntarget: "e2"');
+    const typed = browserAsk('type', { element: 'Chat', text: 'hi', submit: true });
+    expect(typed).toContain('text: "hi"');
+    expect(typed).toContain('submit: true');
+    expect(browserAsk('navigate', { url: 'http://a/?q=1' })).toBe('Open http://a/\nurl: "http://a/?q=1"');
+    // The file is what runs, whatever the code beside it says.
+    const code = browserAsk('run_code_unsafe', { code: 'x', filename: 'run.js' });
+    expect(code).toMatch(/^Run a script in the sandbox\n/);
+    expect(code).toContain('filename: "run.js"');
+    expect(browserAsk('take_screenshot', { filename: 'docs/a.png' })).toContain('filename: "docs/a.png"');
   });
 
   it('titles a card by its step, whichever update brings the input', () => {
@@ -40,5 +54,22 @@ describe('browser steps', () => {
       item: { title: 'Open http://localhost:5173', tool: 'browser' },
       done: true,
     });
+  });
+
+  it("keeps what was typed out of the project's transcripts", () => {
+    const thread = { id: 'a', title: 'x', harness: 'claude', updatedAt: 0 } as Thread;
+    const title = browserAsk('type', { element: 'Password', text: 's3cret' });
+    const text = transcript(thread, [
+      { id: '1', kind: 'request', toolId: '2', title, answer: 'Allowed' },
+      {
+        id: '2',
+        kind: 'tool',
+        title: browserStep('type', { text: 's3cret' }),
+        tool: 'browser',
+        status: 'completed',
+      },
+    ]);
+    expect(text).not.toContain('s3cret');
+    expect(text).toContain('Type in');
   });
 });

@@ -29,7 +29,7 @@ import {
   type FormRequest,
   type PermissionRequest,
 } from './acp.ts';
-import { browserStep, browserTool } from './browser.ts';
+import { browserAsk, browserTool } from './browser.ts';
 import { MAX_DIFF, parseDiff } from './diff.ts';
 import { claudeLimits, codexLimits } from './limits.ts';
 import { ProjectError, type Projects } from './projects.ts';
@@ -577,7 +577,7 @@ export function createThreads({
       id: randomUUID(),
       kind: 'request',
       toolId: typeof request.toolCall?.toolCallId === 'string' ? request.toolCall.toolCallId : undefined,
-      title: cap(step ? browserStep(step, request.toolCall?.rawInput) : title),
+      title: cap(step ? browserAsk(step, request.toolCall?.rawInput) : title),
       options: request.options.map((o) => ({
         id: o.optionId,
         name: typeof o.name === 'string' ? cap(o.name) : o.kind,
@@ -1242,7 +1242,8 @@ export function createThreads({
         approvals,
         files: access,
         network,
-        browser,
+        // Offline, there is no website to open.
+        browser: network === 'offline' && browser === 'any' ? 'local' : browser,
         status: 'working',
       })
       .returning()

@@ -111,7 +111,7 @@ export function createAutomations({ db, threads, now = () => new Date(), tickMs 
       approvals: approvals as Row['approvals'],
       files: files as Row['files'],
       network: network as Row['network'],
-      browser,
+      browser: network === 'offline' && browser === 'any' ? ('local' as const) : browser,
       days: weekdays.join(','),
       time,
       enabled,

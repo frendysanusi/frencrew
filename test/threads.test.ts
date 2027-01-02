@@ -1136,6 +1136,11 @@ describe('threads API', () => {
     expect(off.access).toEqual(files);
     expect(off.servers).toEqual([]);
     expect((await t.call('POST', '', { ...body, browser: 'lan' })).status).toBe(400);
+    // Offline, there is no website to open.
+    const offline = await t.call('POST', '', { ...body, browser: 'any', network: 'offline' });
+    const { id: offlineId, browser } = (await offline.json()) as { id: string; browser: string };
+    expect(browser).toBe('local');
+    await t.settled(offlineId);
 
     // The terminal is told of it in Claude's own way.
     await t.call('POST', `/${plain.id}/terminal`, {});
