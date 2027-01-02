@@ -38,7 +38,8 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 └──────────────┴──────────────────────────────────────┴────────────────┘
 ```
 
-- **Sidebar:** Inbox, Projects, Assistant, Automations, Settings. Each thread shows its status (Working, Needs you, Done, Failed) and whether it's unread.
+- **Sidebar:** Inbox, Board, Projects, Assistant, Automations, Settings. Each thread shows its status (Working, Needs you, Done, Failed) and whether it's unread.
+- **Board:** every thread in a column per status, with a filter by project. Read-only: a thread's status is the agent's doing.
 - **Thread:** messages, collapsible tool cards and approval cards.
 - **Composer:** model picker (grouped Claude / OpenAI / Free), reasoning level, access mode.
 - **View switch:** Chat or Terminal (the real CLI).
@@ -144,7 +145,7 @@ Threads never see each other's files or sessions.
 | M2 | Codex, Diff, Bring to my repo |
 | M3 | Automations, Inbox, notifications |
 | M4 | Free models |
-| Later | macOS (Colima) testing, local Ollama models, plain-chat mode for free models (only if S4 fails), a runner container without credentials, phone access, Kanban view, Best-of-N, OS keychain |
+| Later | macOS (Colima) testing, local Ollama models, plain-chat mode for free models (only if S4 fails), a runner container without credentials, phone access, Best-of-N, OS keychain |
 
 ## Spikes
 
