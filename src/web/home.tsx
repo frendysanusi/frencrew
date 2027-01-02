@@ -11,6 +11,8 @@ import { Timeline } from './timeline.tsx';
 const greeting = (hour: number) =>
   hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 const STATUS = { working: 'Working', needs_you: 'Needs you', done: 'Done', failed: 'Failed' };
+// What comes before a card's last line, so it reads as what the conversation does.
+const DOES = { working: 'Working on: ', needs_you: 'Asks: ', done: '', failed: '' };
 
 // Where frencrew opens: a place to start a conversation, and what is waiting.
 export function HomePage() {
@@ -148,6 +150,14 @@ export function ThreadCard(props: { thread: Thread; where: string; now: number; 
         <span className="block truncate text-xs text-muted-foreground">
           {props.where} · {STATUS[thread.status]} · {ago(thread.updatedAt, props.now)}
         </span>
+        {thread.activity && (
+          <span
+            className={`mt-0.5 block truncate text-xs ${thread.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}
+          >
+            {DOES[thread.status]}
+            {thread.activity}
+          </span>
+        )}
       </span>
       <ArrowRight
         size={16}

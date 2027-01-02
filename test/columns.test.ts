@@ -20,6 +20,7 @@ const thread = (id: string, over: Partial<Thread> = {}): Thread => ({
   unread: false,
   waiting: false,
   terminal: false,
+  activity: null,
   updatedAt: 1,
   ...over,
 });

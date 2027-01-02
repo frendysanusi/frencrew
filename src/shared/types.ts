@@ -86,6 +86,9 @@ export type Thread = {
   waiting: boolean;
   // The terminal drives the session: chat is paused until it is closed.
   terminal: boolean;
+  // What it last did, in one line: what it asks, the message it works on, how its answer starts,
+  // or why it failed.
+  activity: string | null;
   updatedAt: number;
 };
 
