@@ -163,15 +163,26 @@ export function SandboxSection() {
 }
 
 // The browser agents use, and what it may open in a new conversation.
-function BrowserSection({ now, onInstall }: { now: SandboxVersions | null; onInstall: () => void }) {
+function BrowserSection({
+  now,
+  onInstall,
+}: {
+  now: SandboxVersions | null;
+  onInstall: () => Promise<boolean>;
+}) {
   const [setting, setSetting] = useState(defaultBrowser);
+  const [adding, setAdding] = useState(false);
+  const building = now?.image === 'building';
+  useEffect(() => {
+    if (!building) setAdding(false);
+  }, [building]);
   return (
     <section aria-label="Browser" className="mt-10">
       <h2 className="mb-1 font-medium">Browser</h2>
       <p className="mb-4 text-sm text-muted-foreground">
         Agents use it to open and check web pages. It never gets your Claude, ChatGPT or GitHub login.
       </p>
-      {now?.browser ? (
+      {now?.browser && !adding ? (
         <div className="flex flex-col items-start gap-1.5">
           <Choice
             label="Browser"
@@ -188,10 +199,17 @@ function BrowserSection({ now, onInstall }: { now: SandboxVersions | null; onIns
         </div>
       ) : (
         <div className="flex items-center gap-3">
-          <button type="button" className={primary} disabled={now?.image !== 'ready'} onClick={onInstall}>
-            Add browser
+          <button
+            type="button"
+            className={primary}
+            disabled={now?.image !== 'ready'}
+            onClick={() => void onInstall().then(setAdding)}
+          >
+            {adding ? 'Adding…' : 'Add browser'}
           </button>
-          <span className="text-xs text-muted-foreground">About 800 MB</span>
+          <span className="text-xs text-muted-foreground">
+            {adding ? 'This takes a few minutes.' : 'About 800 MB'}
+          </span>
         </div>
       )}
     </section>
