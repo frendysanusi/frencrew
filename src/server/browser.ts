@@ -1,13 +1,18 @@
 type Input = Record<string, unknown>;
 
-// The browser tool a call is of, by the name its CLI gives the call, which must be the whole title:
+// The browser tool a call is of, by the title both CLIs' adapters give it, which must be all there is:
 // a shell command may have such a name somewhere in it.
-export const browserTool = (title: string) => /^mcp__browser__browser_([a-z_]+)$/.exec(title)?.[1];
+export const browserTool = (title: string) => /^browser: browser_([a-z_]+)$/.exec(title)?.[1];
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 // Without what follows the path, which may hold a token.
 const place = (url: unknown) => text(url).replace(/[?#].*$/s, '');
-const input = (given: unknown) => (given && typeof given === 'object' ? given : {}) as Input;
+const object = (given: unknown) => (given && typeof given === 'object' ? given : {}) as Input;
+// What the tool was given. Codex puts it inside what it says of the call.
+const input = (given: unknown) => {
+  const call = object(given);
+  return call.server === 'browser' ? object(call.arguments) : call;
+};
 
 // A browser step in a few words, for its card. Without what was typed or run, as other
 // conversations of the project read these.

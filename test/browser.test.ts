@@ -6,12 +6,8 @@ import type { Thread } from '../src/shared/types.ts';
 
 describe('browser steps', () => {
   it('knows a browser tool, and takes no command for one', () => {
-    expect(browserTool('mcp__browser__browser_take_screenshot')).toBe('take_screenshot');
-    for (const other of [
-      'cat browser/browser_click',
-      'rm x; mcp__browser__browser_click',
-      'mcp__files__read',
-    ]) {
+    expect(browserTool('browser: browser_take_screenshot')).toBe('take_screenshot');
+    for (const other of ['cat browser/browser_click', 'rm x; browser: browser_click', 'mcp__files__read']) {
       expect(browserTool(other)).toBeUndefined();
     }
   });
@@ -24,6 +20,12 @@ describe('browser steps', () => {
     expect(browserStep('fill_form', { fields: [{ name: 'Password', value: 's3cret' }] })).toBe('Fill form');
     expect(browserStep('evaluate', { function: 's3cret' })).toBe('Run a script on the page');
     expect(browserStep('click', undefined)).toBe('Click an element');
+    const codex = {
+      server: 'browser',
+      tool: 'browser_navigate',
+      arguments: { url: 'http://localhost:3000' },
+    };
+    expect(browserStep('navigate', codex)).toBe('Open http://localhost:3000');
   });
 
   it('asks to allow a step with all that it would do', () => {
@@ -41,7 +43,7 @@ describe('browser steps', () => {
 
   it('titles a card by its step, whichever update brings the input', () => {
     const turn = newTurn();
-    const title = 'mcp__browser__browser_navigate';
+    const title = 'browser: browser_navigate';
     translate(turn, { sessionUpdate: 'tool_call', toolCallId: 't', title, kind: 'other', rawInput: {} });
     const rawInput = { url: 'http://localhost:5173' };
     translate(turn, { sessionUpdate: 'tool_call_update', toolCallId: 't', title, kind: 'other', rawInput });
