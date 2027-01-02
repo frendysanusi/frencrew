@@ -7,6 +7,14 @@ export type ServerMessage =
   // Appends `text` to an item's text at offset `at`. A client that isn't at `at` refetches.
   | { type: 'delta'; threadId: string; itemId: string; at: number; text: string };
 
+// What a conversation's browser shows. `dialog`: a question of the page's own, which holds it up.
+// Its `text`: what it suggests, when it asks for some. `stuck`: the page does not answer.
+export type BrowserPage = {
+  url: string;
+  dialog?: { type: string; message: string; text?: string };
+  stuck?: true;
+};
+
 export type Cli = 'claude' | 'codex';
 
 export type SignInStatus = {

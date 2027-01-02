@@ -11,7 +11,7 @@ import { toolLines, toolOf } from './tools.ts';
 
 const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
 export const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
-const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh', 'proxy.mjs', 'browser.mjs'];
+const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh', 'proxy.mjs', 'browser.mjs', 'view.mjs'];
 const IMAGE_REPO = 'frencrew-sandbox';
 const THREAD_LABEL = 'frencrew.thread';
 const OFFLINE_LABEL = 'frencrew.offline';
@@ -312,6 +312,7 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
   }
 
   const hasBrowser = () => added.includes('browser');
+  // Its container, and the volume with what it remembers.
   const browserOf = (name: string) => `${name}-browser`;
 
   // The sandbox's browser, in a container of its own that shares only the sandbox's network: a page
@@ -329,6 +330,7 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
       HostConfig: {
         ...LOCKED,
         NetworkMode: `container:${name}`,
+        Binds: [`${browserOf(name)}:/profile`],
         Tmpfs: { '/tmp': 'rw,nosuid,size=1g' },
         ShmSize: 512 * 2 ** 20,
         ...(await limits()),
@@ -770,8 +772,17 @@ done`;
 
   // A sandbox goes together with its browser.
   const remove = async (name: string) => {
-    await Promise.all([drop(name), drop(browserOf(name))]);
+    await Promise.all([drop(name), endBrowser(browserOf(name))]);
   };
+
+  // Gives the browser a moment to write down what it remembers.
+  async function endBrowser(name: string) {
+    await docker
+      .getContainer(name)
+      .stop({ t: 3 })
+      .catch(() => {});
+    await drop(name);
+  }
 
   async function drop(name: string) {
     await docker
@@ -799,14 +810,14 @@ done`;
       all: true,
       filters: { label: [`frencrew.prefix=${prefix}`, THREAD_LABEL] },
     });
-    await Promise.all(found.map((c) => drop(c.Id)));
+    await Promise.all(found.map((c) => (c.Names[0]?.endsWith('-browser') ? endBrowser(c.Id) : drop(c.Id))));
   }
 
   // Starts a process as agent. `output` is stdout and stderr together, unless `stderr` is given.
-  async function spawn(name: string, cmd: string[], stderr?: Writable) {
+  async function spawn(name: string, cmd: string[], stderr?: Writable, user = 'agent') {
     const exec = await docker.getContainer(name).exec({
       Cmd: cmd,
-      User: 'agent',
+      User: user,
       AttachStdin: true,
       AttachStdout: true,
       AttachStderr: true,
@@ -840,6 +851,16 @@ done`;
     await resize(size.cols, size.rows);
     return { stream, resize };
   }
+
+  // A view of the sandbox's browser: pictures and the page's state come out, and actions go in.
+  // Ending what goes in ends the view.
+  const viewBrowser = (name: string) =>
+    spawn(
+      browserOf(name),
+      ['node', '/usr/local/bin/view.mjs', String(BROWSER_PORT)],
+      new PassThrough().resume(),
+      'browser',
+    );
 
   // Starts `cmd` on the container's terminal, in the workspace.
   async function startTerminal(name: string, cmd: string[], size: { cols: number; rows: number }) {
@@ -954,6 +975,7 @@ done`;
     exec,
     startTerminal,
     viewTerminal,
+    viewBrowser,
     terminalRuns,
     endTerminal,
     syncLogin,
