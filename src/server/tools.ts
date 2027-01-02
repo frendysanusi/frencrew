@@ -20,6 +20,7 @@ const apt = (packages: string) =>
   `apt-get update && apt-get install -y --no-install-recommends ${packages} && rm -rf /var/lib/apt/lists/*`;
 const MISE = '2026.12.22';
 const UV = '0.14.0';
+const PLAYWRIGHT_MCP = '0.0.88';
 
 // The tools frencrew knows how to install by name. None is installed until it is added.
 export const PRESETS: readonly Tool[] = [
@@ -65,6 +66,14 @@ export const PRESETS: readonly Tool[] = [
     about: 'Version manager. Installs any other language you add, and lets an agent install one for itself',
     bins: ['mise'],
     run: `curl -fsSL -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE}/mise-v${MISE}-linux-$(dpkg --print-architecture | sed s/amd64/x64/)" && chmod 755 /usr/local/bin/mise`,
+  },
+  {
+    id: 'browser',
+    name: 'Browser',
+    about: 'Lets agents open and check web pages',
+    bins: ['browser'],
+    // Only its own user can run it, so an agent's browser is always the one with the limits.
+    run: `${apt('chromium fonts-liberation fonts-noto-cjk fonts-noto-color-emoji')} && npm install -g @playwright/mcp@${PLAYWRIGHT_MCP} && npm cache clean --force && useradd --uid 1002 --no-create-home browser && chgrp -R browser /usr/lib/chromium && chmod 750 /usr/lib/chromium`,
   },
 ];
 

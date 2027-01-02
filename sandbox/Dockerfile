@@ -28,7 +28,7 @@ RUN : part=clis && npm install -g \
 
 RUN useradd --create-home --uid 1001 agent && mkdir /workspace && chown agent:agent /workspace
 
-COPY entrypoint.sh firewall.sh proxy.mjs /usr/local/bin/
+COPY entrypoint.sh firewall.sh proxy.mjs browser.mjs /usr/local/bin/
 RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/firewall.sh
 
 USER agent

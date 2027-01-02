@@ -1,8 +1,10 @@
 import { LoaderCircle, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { ImagePart, ImageSize, SandboxVersions, Versions } from '../shared/types.ts';
+import { BROWSER_ABOUT, defaultBrowser, SETTINGS, setDefaultBrowser } from './browser.ts';
 import { api } from './client.ts';
 import { confirmAction } from './confirm.tsx';
+import { Choice } from './pickers.tsx';
 import { ago } from './sidebar.tsx';
 import { primary, secondary } from './signin.tsx';
 
@@ -97,60 +99,119 @@ export function SandboxSection() {
 
   const newer = !!now && !!latest && !same(now.installed, latest);
   return (
-    <section aria-label="Sandbox" className="mt-10">
-      <h2 className="mb-1 font-medium">Sandbox</h2>
-      <p className="mb-4 text-sm text-muted-foreground">
-        Claude Code and Codex run inside the sandbox. Update them to get new models.
-      </p>
-      <ul className="mb-3 divide-y overflow-hidden rounded-xl border bg-card/80 shadow-xs">
-        {PARTS.map(([part, label]) => (
-          <li key={part} className="flex items-center justify-between gap-4 px-4 py-2.5">
-            <div className="text-sm font-medium">{label}</div>
-            <div className="shrink-0 font-mono text-xs">
-              {now?.installed[part] ?? '…'}
-              {now && latest && latest[part] !== now.installed[part] && (
-                <span className="text-primary"> → {latest[part]}</span>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
-      {building && (
-        <p className="mb-3 flex items-center gap-2 text-sm text-muted-foreground">
-          <LoaderCircle size={14} className="shrink-0 animate-spin" aria-hidden />
-          Updating. This takes a few minutes.
+    <>
+      <BrowserSection now={now} onInstall={() => install('browser')} />
+      <section aria-label="Sandbox" className="mt-10">
+        <h2 className="mb-1 font-medium">Sandbox</h2>
+        <p className="mb-4 text-sm text-muted-foreground">
+          Claude Code and Codex run inside the sandbox. Update them to get new models.
         </p>
-      )}
-      {now?.image === 'failed' && (
-        <p className="mb-3 text-sm text-destructive">Update failed. Check that Docker is running.</p>
-      )}
-      {latest && now && !newer && !building && (
-        <p className="mb-3 text-sm text-muted-foreground">Up to date.</p>
-      )}
-      {error && <p className="mb-3 text-sm text-destructive">{error}</p>}
-      <div className="flex flex-wrap gap-2">
-        {newer ? (
-          <button type="button" className={primary} disabled={building} onClick={() => build('update')}>
-            Update
-          </button>
-        ) : (
+        <ul className="mb-3 divide-y overflow-hidden rounded-xl border bg-card/80 shadow-xs">
+          {PARTS.map(([part, label]) => (
+            <li key={part} className="flex items-center justify-between gap-4 px-4 py-2.5">
+              <div className="text-sm font-medium">{label}</div>
+              <div className="shrink-0 font-mono text-xs">
+                {now?.installed[part] ?? '…'}
+                {now && latest && latest[part] !== now.installed[part] && (
+                  <span className="text-primary"> → {latest[part]}</span>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+        {building && (
+          <p className="mb-3 flex items-center gap-2 text-sm text-muted-foreground">
+            <LoaderCircle size={14} className="shrink-0 animate-spin" aria-hidden />
+            Updating. This takes a few minutes.
+          </p>
+        )}
+        {now?.image === 'failed' && (
+          <p className="mb-3 text-sm text-destructive">Update failed. Check that Docker is running.</p>
+        )}
+        {latest && now && !newer && !building && (
+          <p className="mb-3 text-sm text-muted-foreground">Up to date.</p>
+        )}
+        {error && <p className="mb-3 text-sm text-destructive">{error}</p>}
+        <div className="flex flex-wrap gap-2">
+          {newer ? (
+            <button type="button" className={primary} disabled={building} onClick={() => build('update')}>
+              Update
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`${secondary} gap-1.5`}
+              disabled={checking || !now}
+              onClick={check}
+            >
+              <RefreshCw size={14} className={checking ? 'animate-spin' : ''} aria-hidden />
+              {checking ? 'Checking…' : 'Check for updates'}
+            </button>
+          )}
+          {now?.previous && (
+            <button type="button" className={secondary} disabled={building} onClick={() => build('rollback')}>
+              Roll back
+            </button>
+          )}
+        </div>
+        {size && (
+          <ImageBreakdown size={size} building={building} onUninstall={uninstall} onInstall={install} />
+        )}
+      </section>
+    </>
+  );
+}
+
+// The browser agents use, and what it may open in a new conversation.
+function BrowserSection({
+  now,
+  onInstall,
+}: {
+  now: SandboxVersions | null;
+  onInstall: () => Promise<boolean>;
+}) {
+  const [setting, setSetting] = useState(defaultBrowser);
+  const [adding, setAdding] = useState(false);
+  const building = now?.image === 'building';
+  useEffect(() => {
+    if (!building) setAdding(false);
+  }, [building]);
+  return (
+    <section aria-label="Browser" className="mt-10">
+      <h2 className="mb-1 font-medium">Browser</h2>
+      <p className="mb-4 text-sm text-muted-foreground">
+        Agents use it to open and check web pages. It never gets your Claude, ChatGPT or GitHub login.
+      </p>
+      {now?.browser && !adding ? (
+        <div className="flex flex-col items-start gap-1.5">
+          <Choice
+            label="Browser"
+            value={setting}
+            options={SETTINGS}
+            onChange={(next) => {
+              setDefaultBrowser(next);
+              setSetting(next);
+            }}
+          />
+          <p className="text-xs text-muted-foreground">
+            {BROWSER_ABOUT[setting]} You can change it for each new conversation.
+          </p>
+        </div>
+      ) : (
+        <div className="flex items-center gap-3">
           <button
             type="button"
-            className={`${secondary} gap-1.5`}
-            disabled={checking || !now}
-            onClick={check}
+            className={primary}
+            disabled={now?.image !== 'ready'}
+            onClick={() => void onInstall().then(setAdding)}
           >
-            <RefreshCw size={14} className={checking ? 'animate-spin' : ''} aria-hidden />
-            {checking ? 'Checking…' : 'Check for updates'}
+            {adding ? 'Adding…' : 'Add browser'}
           </button>
-        )}
-        {now?.previous && (
-          <button type="button" className={secondary} disabled={building} onClick={() => build('rollback')}>
-            Roll back
-          </button>
-        )}
-      </div>
-      {size && <ImageBreakdown size={size} building={building} onUninstall={uninstall} onInstall={install} />}
+          <span className="text-xs text-muted-foreground">
+            {adding ? 'This takes a few minutes.' : 'About 800 MB'}
+          </span>
+        </div>
+      )}
     </section>
   );
 }

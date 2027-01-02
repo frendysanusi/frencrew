@@ -21,11 +21,12 @@ export type SignInStatus = {
 export type Versions = { CLAUDE_CODE: string; CLAUDE_ACP: string; CODEX: string; CODEX_ACP: string };
 
 // `installed`: what the image is built with. `previous`: what it was built with before the last
-// update, if there was one.
+// update, if there was one. `browser`: it has one.
 export type SandboxVersions = {
   installed: Versions;
   previous: Versions | null;
   image: SignInStatus['image'];
+  browser: boolean;
 };
 
 export type SignInStart = { url: string; code?: string };
@@ -96,6 +97,8 @@ export type Thread = {
   // Fixed when the thread is created, and enforced by its sandbox.
   files: 'read_write' | 'read_only';
   network: 'open' | 'offline';
+  // What its browser may open: nothing, what runs in the sandbox, or any website.
+  browser: 'off' | 'local' | 'any';
   // Set for a Projects thread: the repo it works on and the branch its clone started from.
   projectId: string | null;
   branch: string | null;
@@ -162,10 +165,12 @@ export type RequestAnswer = { optionId?: string; answers?: Record<string, string
 export type Choice = { value: string; name: string; description?: string; efforts?: string[] };
 
 // The models and reasoning levels a CLI offers. `codex` is there when Codex is signed in.
+// `browser`: the sandbox has one.
 export type ThreadOptions = {
   models: Choice[];
   efforts: Choice[];
   codex?: { models: Choice[]; efforts: Choice[] };
+  browser?: boolean;
 };
 
 // One limit of a plan, as its CLI reports it: `used` is a percentage, `resetsAt` a time in
@@ -244,6 +249,7 @@ export type Automation = {
   approvals: 'auto' | 'full';
   files: Thread['files'];
   network: Thread['network'];
+  browser: Thread['browser'];
   days: number[];
   time: string;
   enabled: boolean;

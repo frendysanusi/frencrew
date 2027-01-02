@@ -6,7 +6,7 @@ import type { Automation, Automations, Branches } from '../shared/types.ts';
 import { api, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { Empty } from './layout.tsx';
-import { PICKED, type Picked, SettingsPickers, settle } from './pickers.tsx';
+import { fresh, type Picked, SettingsPickers, settle } from './pickers.tsx';
 import { primary, SignInCard, secondary } from './signin.tsx';
 import { threadLink, useThreadOptions } from './thread.tsx';
 
@@ -231,8 +231,9 @@ function AutomationForm({ automation, onDone }: { automation?: Automation; onDon
           approvals: (automation.approvals as string) === 'ask' ? 'auto' : automation.approvals,
           files: automation.files,
           network: automation.network,
+          browser: automation.browser,
         }
-      : { ...PICKED, approvals: 'auto' },
+      : fresh(),
   );
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -271,6 +272,7 @@ function AutomationForm({ automation, onDone }: { automation?: Automation; onDon
         approvals: picked.approvals,
         files: picked.files,
         network: picked.network,
+        browser: picked.browser,
         days,
         time,
       });

@@ -11,11 +11,14 @@ import { toolLines, toolOf } from './tools.ts';
 
 const SANDBOX_DIR = fileURLToPath(new URL('../../sandbox', import.meta.url));
 export const SKILLS_DIR = fileURLToPath(new URL('../../skills', import.meta.url));
-const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh', 'proxy.mjs'];
+const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'firewall.sh', 'proxy.mjs', 'browser.mjs'];
 const IMAGE_REPO = 'frencrew-sandbox';
 const THREAD_LABEL = 'frencrew.thread';
 const OFFLINE_LABEL = 'frencrew.offline';
+const BROWSER_LABEL = 'frencrew.browser';
 const PROXY_PORT = 3128;
+// Where a sandbox finds its browser.
+export const BROWSER_PORT = 9222;
 // All an offline sandbox can reach: what Claude and Codex need to talk to their models and renew
 // their logins.
 const OFFLINE_HOSTS = [
@@ -31,8 +34,9 @@ const TMUX = ['tmux', '-u', '-f', '/dev/null'];
 const TERMINAL = 'main';
 const LOCKED = { ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges'] };
 
-// What a thread's sandbox may touch. Both are enforced from outside the sandbox.
-export type Access = { readOnly?: boolean; offline?: boolean };
+// What a thread's sandbox may touch. All of it is enforced from outside the sandbox.
+// `browser`: it has one, which opens only what runs in the sandbox, or any website.
+export type Access = { readOnly?: boolean; offline?: boolean; browser?: 'local' | 'any' };
 // `back`: credentials, which a sandbox may renew. `.claude.json` also holds a thread's own state.
 const LOGIN_FILES = [
   { cli: 'claude', file: '.claude.json', back: false },
@@ -275,13 +279,15 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
     const binds = [`${volumes.home}:/home/agent`, `${SKILLS_DIR}:/skills:ro`];
     if (volumes.workspace) binds.push(`${volumes.workspace}:/workspace${access.readOnly ? ':ro' : ''}`);
     const via = `http://${proxy}:${PROXY_PORT}`;
+    const Image = await ensureImage();
     await docker.createContainer({
       name,
-      Image: await ensureImage(),
+      Image,
       Labels: {
         ...labels,
         ...(thread && { [THREAD_LABEL]: 'true' }),
         ...(access.offline && { [OFFLINE_LABEL]: 'true' }),
+        ...(access.browser && hasBrowser() && { [BROWSER_LABEL]: access.browser }),
       },
       Env: access.offline ? [`HTTPS_PROXY=${via}`, `https_proxy=${via}`] : [],
       HostConfig: {
@@ -305,20 +311,54 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
     return ip;
   }
 
+  const hasBrowser = () => added.includes('browser');
+  const browserOf = (name: string) => `${name}-browser`;
+
+  // The sandbox's browser, in a container of its own that shares only the sandbox's network: a page
+  // that breaks out of the browser finds no workspace and no login there.
+  async function startBrowser(name: string, image: string) {
+    const container = await docker.createContainer({
+      name: browserOf(name),
+      Image: image,
+      Labels: { ...labels, [THREAD_LABEL]: 'true' },
+      User: 'browser',
+      Env: ['HOME=/tmp'],
+      WorkingDir: '/tmp',
+      Entrypoint: ['tini', '--', 'node', '/usr/local/bin/browser.mjs'],
+      Cmd: [String(BROWSER_PORT)],
+      HostConfig: {
+        ...LOCKED,
+        NetworkMode: `container:${name}`,
+        Tmpfs: { '/tmp': 'rw,nosuid,size=1g' },
+        ShmSize: 512 * 2 ** 20,
+        ...(await limits()),
+        Memory: 2 * 2 ** 30,
+        PidsLimit: 1024,
+      },
+    });
+    await container.start();
+  }
+
   // Starts the sandbox, then a short-lived helper with NET_ADMIN applies the firewall to its network.
   async function start(name: string) {
     const container = docker.getContainer(name);
-    const isOffline = (await container.inspect()).Config.Labels?.[OFFLINE_LABEL] === 'true';
-    const rules = isOffline
-      ? ['offline', await ensureProxy(), String(PROXY_PORT)]
-      : ['open', await gateway()];
+    const { Config, Image } = await container.inspect();
+    const browser = Config.Labels?.[BROWSER_LABEL];
+    const rules =
+      Config.Labels?.[OFFLINE_LABEL] === 'true'
+        ? ['offline', await ensureProxy(), String(PROXY_PORT)]
+        : ['open', await gateway()];
     await container.start();
-    const status = await helper({
-      User: 'root',
-      Entrypoint: ['firewall.sh'],
-      Cmd: rules,
-      HostConfig: { ...LOCKED, NetworkMode: `container:${name}`, CapAdd: ['NET_ADMIN'] },
-    });
+    // Together: the browser opens nothing until something in the sandbox asks it to.
+    const [status] = await Promise.all([
+      helper({
+        User: 'root',
+        Entrypoint: ['firewall.sh'],
+        Cmd: [...rules, browser ?? 'none'],
+        HostConfig: { ...LOCKED, NetworkMode: `container:${name}`, CapAdd: ['NET_ADMIN'] },
+      }),
+      browser && startBrowser(name, Image),
+    ]);
     if (status !== 0) {
       await remove(name);
       throw new Error(`firewall setup failed for ${name}`);
@@ -728,7 +768,12 @@ done`;
     await feed(name, workspace, script, [], input, 'copying the attached files');
   }
 
-  async function remove(name: string) {
+  // A sandbox goes together with its browser.
+  const remove = async (name: string) => {
+    await Promise.all([drop(name), drop(browserOf(name))]);
+  };
+
+  async function drop(name: string) {
     await docker
       .getContainer(name)
       .remove({ force: true })
@@ -754,7 +799,7 @@ done`;
       all: true,
       filters: { label: [`frencrew.prefix=${prefix}`, THREAD_LABEL] },
     });
-    await Promise.all(found.map((c) => remove(c.Id)));
+    await Promise.all(found.map((c) => drop(c.Id)));
   }
 
   // Starts a process as agent. `output` is stdout and stderr together, unless `stderr` is given.
@@ -884,6 +929,7 @@ done`;
     update,
     rollback,
     tools: () => added,
+    hasBrowser,
     setTools,
     weigh,
     network,

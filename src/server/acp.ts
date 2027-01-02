@@ -19,7 +19,7 @@ type Message = {
 };
 
 export type PermissionRequest = {
-  toolCall?: { toolCallId?: unknown; title?: unknown };
+  toolCall?: { toolCallId?: unknown; title?: unknown; rawInput?: unknown };
   options: { optionId: string; name?: unknown; kind: string }[];
 };
 // Questions for the user, as a form: `requestedSchema` describes the fields.

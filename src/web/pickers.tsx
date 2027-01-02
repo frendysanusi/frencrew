@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from '@/components/ui/select.tsx';
 import type { Thread, ThreadOptions } from '../shared/types.ts';
+import { BROWSER, BROWSER_ABOUT, defaultBrowser, SETTINGS } from './browser.ts';
 
 // What a conversation starts with, as picked. `model` names its CLI too: `codex:gpt-…` or `claude:…`.
 export type Picked = {
@@ -20,6 +21,7 @@ export type Picked = {
   approvals: Thread['approvals'];
   files: Thread['files'];
   network: Thread['network'];
+  browser: Thread['browser'];
 };
 export const PICKED: Picked = {
   model: '',
@@ -27,9 +29,16 @@ export const PICKED: Picked = {
   approvals: 'auto',
   files: 'read_write',
   network: 'open',
+  browser: 'local',
 };
+// What a new conversation starts with, as chosen in Settings.
+export const fresh = (): Picked => ({ ...PICKED, browser: defaultBrowser() });
 
 export const ACCESS = { ask: 'Ask first', auto: 'Auto', full: 'Full access' };
+
+// Said only where it is not the usual Local only.
+export const browserChip = (browser: Thread['browser']) =>
+  browser === 'off' ? 'No browser' : browser === 'any' && `Browser: ${BROWSER.any.toLowerCase()}`;
 
 // What the picks come to with the models the CLIs offer now. Nothing picked is the first model.
 export function settle(options: ThreadOptions | null, picked: Picked) {
@@ -47,7 +56,7 @@ export function settle(options: ThreadOptions | null, picked: Picked) {
 }
 
 // One of a few choices, all in view.
-function Choice<T extends string>(props: {
+export function Choice<T extends string>(props: {
   label: string;
   value: T;
   options: readonly (readonly [T, string])[];
@@ -100,13 +109,17 @@ export function SettingsPickers(props: {
   // An automation saved before Ask first was ruled out runs with Auto.
   const approvals = props.unattended && value.approvals === 'ask' ? 'auto' : value.approvals;
   const access = harness === 'codex' ? 'full' : approvals;
+  // Offline, there is no website to open.
+  const offline = value.network === 'offline';
+  const browser = offline && value.browser === 'any' ? 'local' : value.browser;
   const level = efforts.find((e) => e.value === effort && e.value !== 'default');
   // What differs from a plain conversation, said on the button.
   const summary = [
     ACCESS[access],
     level && `${level.name} reasoning`,
     value.files === 'read_only' && 'Read-only',
-    value.network === 'offline' && 'Offline',
+    offline && 'Offline',
+    options.browser && browserChip(browser),
   ].filter(Boolean);
   return (
     <>
@@ -229,6 +242,16 @@ export function SettingsPickers(props: {
               onChange={(network) => set({ network })}
             />
           </Row>
+          {options.browser && (
+            <Row title="Browser" text={`${BROWSER_ABOUT[browser]} Set once, at the start.`}>
+              <Choice
+                label="Browser"
+                value={browser}
+                options={SETTINGS.filter(([setting]) => !(offline && setting === 'any'))}
+                onChange={(browser) => set({ browser })}
+              />
+            </Row>
+          )}
         </PopoverContent>
       </Popover>
     </>

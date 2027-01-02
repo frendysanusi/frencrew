@@ -32,7 +32,15 @@ import type { Cli, Project, ProjectRepo, Thread, ThreadOptions } from '../shared
 import { ApiError, api, upload, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { DiffPanel } from './diff.tsx';
-import { ACCESS, AccessPicker, ModelPicker, PICKED, SettingsPickers, settle } from './pickers.tsx';
+import {
+  ACCESS,
+  AccessPicker,
+  browserChip,
+  fresh,
+  ModelPicker,
+  SettingsPickers,
+  settle,
+} from './pickers.tsx';
 import { SIGN_IN, SignInCard, SignInDialog } from './signin.tsx';
 import { Item, queued, Timeline } from './timeline.tsx';
 
@@ -241,7 +249,7 @@ export function NewThread(props: { project?: Project; home?: boolean; children?:
   const { options, error, signedOut, reload: loadOptions } = useThreadOptions();
   const [signingIn, setSigningIn] = useState<Cli | null>(null);
   const [branchError, setBranchError] = useState('');
-  const [picked, setPicked] = useState(PICKED);
+  const [picked, setPicked] = useState(fresh);
   // A message written elsewhere for this project, as from the Inbox. Cleared once it is on the
   // page, so the form is empty the next time.
   const [draft] = useState(() => {
@@ -305,6 +313,7 @@ export function NewThread(props: { project?: Project; home?: boolean; children?:
       approvals: picked.approvals,
       files: picked.files,
       network: picked.network,
+      browser: picked.browser,
       ...(project && { projectId: project.id, ...(one ? { branch: branches[''] } : { branches }) }),
     });
     await navigate(threadLink(thread));
@@ -620,6 +629,7 @@ export function ThreadPage() {
                     ACCESS[thread.approvals],
                     thread.files === 'read_only' && 'Read-only',
                     thread.network === 'offline' && 'Offline',
+                    options?.browser && browserChip(thread.browser),
                   ]
                     .filter((chip): chip is string => !!chip)
                     .map((chip) => (

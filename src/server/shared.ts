@@ -68,7 +68,10 @@ export function transcript(thread: Thread, items: TimelineItem[]) {
       put(`> ${line(item.text)}`);
     } else {
       says(agent);
-      const asked = item.questions?.length ? item.questions.map((q) => q.text).join(' ') : item.title;
+      // What the browser would type or send is in the question, and is not for other conversations.
+      const about = items.find((i) => i.kind === 'tool' && i.id === item.toolId && i.tool === 'browser');
+      const title = about?.kind === 'tool' ? about.title : item.title;
+      const asked = item.questions?.length ? item.questions.map((q) => q.text).join(' ') : title;
       const answer = item.answer === undefined ? 'no answer yet' : `answer: ${line(item.answer)}`;
       put(`- Asked: ${line(asked)} (${answer})`, true);
     }

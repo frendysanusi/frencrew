@@ -59,6 +59,7 @@ describe('sandbox updates', () => {
     let changed = 0;
     const sb = {
       versions: () => ({ installed, previous: history.at(-1) ?? null }),
+      hasBrowser: () => false,
       imageState: () => 'ready',
       rollback: () =>
         new Promise<void>((done) => {
@@ -95,7 +96,7 @@ describe('sandbox updates', () => {
     expect((await call('POST', '/rollback')).status).toBe(200);
     finish();
     await new Promise((r) => setTimeout(r, 5));
-    expect(await now()).toEqual({ installed: TESTED, previous: null, image: 'ready' });
+    expect(await now()).toEqual({ installed: TESTED, previous: null, browser: false, image: 'ready' });
     expect((await call('POST', '/rollback')).status).toBe(409);
   });
 });

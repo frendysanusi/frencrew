@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Question, TimelineItem } from '../shared/types.ts';
+import { browserStep, browserTool } from './browser.ts';
 
 const CAP = 100_000;
 export const cap = (text: string) => (text.length > CAP ? `${text.slice(0, CAP)}\n… (cut)` : text);
@@ -9,14 +10,22 @@ const STATUSES = new Set<string>(['pending', 'in_progress', 'completed', 'failed
 
 // The items of one turn that are still changing.
 // `message` is the open answer's item id. `parts` counts the items each adapter message became.
+// `steps`: for each tool item that is the browser's, which tool and what it was given.
 // `id` names the answers that come without a message id, which Codex's to a slash command do.
 export type Turn = {
   id: string;
   open: Map<string, TimelineItem>;
   message: string | null;
   parts: Map<string, number>;
+  steps: Map<string, { tool: string; input: unknown }>;
 };
-export const newTurn = (): Turn => ({ id: randomUUID(), open: new Map(), message: null, parts: new Map() });
+export const newTurn = (): Turn => ({
+  id: randomUUID(),
+  open: new Map(),
+  message: null,
+  parts: new Map(),
+  steps: new Map(),
+});
 
 export type Change =
   | { title: string }
@@ -118,6 +127,14 @@ export function translate(turn: Turn, update: Update): Change[] {
           : { id, kind: 'tool', title: 'Tool', tool: 'other', status: 'pending' };
       const before = JSON.stringify(tool);
       patchTool(tool, update);
+      const known = turn.steps.get(id);
+      const step = browserTool(tool.title) ?? known?.tool;
+      if (step) {
+        const input = Object.keys(update.rawInput ?? {}).length ? update.rawInput : known?.input;
+        turn.steps.set(id, { tool: step, input });
+        tool.tool = 'browser';
+        tool.title = cap(browserStep(step, input));
+      }
       if (!existing) turn.open.set(id, tool);
       else if (JSON.stringify(tool) === before) return [];
       const done = tool.status === 'completed' || tool.status === 'failed';

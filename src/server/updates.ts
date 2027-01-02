@@ -32,11 +32,18 @@ export async function latestVersions(get: typeof fetch = fetch): Promise<Version
 
 // `changed`: called once another image is in use, as it may offer other models.
 export function updateRoutes(
-  sb: Pick<Sandboxes, 'versions' | 'update' | 'rollback' | 'imageState' | 'tools' | 'setTools' | 'weigh'>,
+  sb: Pick<
+    Sandboxes,
+    'versions' | 'update' | 'rollback' | 'imageState' | 'tools' | 'hasBrowser' | 'setTools' | 'weigh'
+  >,
   changed: () => void,
   usage?: ToolUsage,
 ) {
-  const now = (): SandboxVersions => ({ ...sb.versions(), image: sb.imageState() });
+  const now = (): SandboxVersions => ({
+    ...sb.versions(),
+    image: sb.imageState(),
+    browser: sb.hasBrowser(),
+  });
   let building: Promise<void> | undefined;
   // One build at a time. The answer does not wait for it: the page watches the image's state.
   const build = (work: () => Promise<void>) => {

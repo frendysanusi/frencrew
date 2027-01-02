@@ -36,6 +36,10 @@ export const automations = sqliteTable('automations', {
   network: text('network', { enum: ['open', 'offline'] })
     .notNull()
     .default('open'),
+  // What the browser may open. It is there only when the image has one.
+  browser: text('browser', { enum: ['off', 'local', 'any'] })
+    .notNull()
+    .default('local'),
   // The project branch each run clones. Null outside Projects.
   branch: text('branch'),
   // Days of the week as numbers, 0 = Sunday, e.g. "1,2,3,4,5".
@@ -82,6 +86,10 @@ export const threads = sqliteTable('threads', {
   network: text('network', { enum: ['open', 'offline'] })
     .notNull()
     .default('open'),
+  // What the browser may open. It is there only when the image has one.
+  browser: text('browser', { enum: ['off', 'local', 'any'] })
+    .notNull()
+    .default('local'),
   approvals: text('approvals', { enum: ['ask', 'auto', 'full'] })
     .notNull()
     .default('ask'),
