@@ -36,7 +36,7 @@ Browser ──HTTP + WebSocket──▶ frencrew server (Node, 127.0.0.1)
 - **Code in and out:** only through `git bundle` files. The host never runs git inside the sandbox's folder.
 - **Network, Open:** a short-lived helper container joins the sandbox's network and sets iptables rules that block the LAN, the host and outside DNS. The sandbox itself runs as `agent` with every capability dropped, so it can't change them.
 - **Network, Offline:** the sandbox sits on an internal Docker network. Its only way out is a proxy that allows the provider's hostnames.
-- **Browser:** headless Chromium in a second container on the sandbox's network. It starts when something first connects to it, and until then takes about 10 MB. The agent drives it over `localhost` with Playwright's MCP server.
+- **Browser:** headless Chromium in a second container on the sandbox's network. It starts when something first connects to it, and until then takes about 10 MB. The agent drives it over `localhost` with Playwright's MCP server. The live view is a script in the browser's container, run with `docker exec`: pictures come out, clicks and keys go in, and no port is opened.
 
 ## Sandbox image
 - Built locally on first run, so it matches the machine's CPU (arm64 or amd64).

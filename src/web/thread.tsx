@@ -5,6 +5,7 @@ import {
   FileDiff,
   FolderGit2,
   GitBranch,
+  Globe,
   LoaderCircle,
   Paperclip,
   Plus,
@@ -29,6 +30,7 @@ import { Button } from '@/components/ui/button.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.tsx';
 import type { Cli, Project, ProjectRepo, Thread, ThreadOptions } from '../shared/types.ts';
+import { BrowserPanel } from './browser-panel.tsx';
 import { ApiError, api, upload, useStore } from './client.ts';
 import { confirmAction } from './confirm.tsx';
 import { DiffPanel } from './diff.tsx';
@@ -528,7 +530,11 @@ export function ThreadPage() {
   const [stopError, setStopError] = useState('');
   const terminal = thread?.terminal ?? false;
   const who = WHO[thread?.harness ?? 'claude'];
-  const [changes, setChanges] = useState(false);
+  const [panel, setPanel] = useState<'changes' | 'browser' | null>(null);
+  const changes = panel === 'changes';
+  const hasBrowser = !!options?.browser && !!thread && thread.browser !== 'off';
+  // The choice stays from one conversation to the next, and not each of them has a browser.
+  const browsing = panel === 'browser' && hasBrowser;
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState('');
   // The view follows the thread: the terminal is open for every browser, or for none.
@@ -574,8 +580,8 @@ export function ThreadPage() {
   useEffect(() => {
     const el = scroller.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-    // Also when the chat is shown again after the terminal: hiding it lost its place.
-  }, [items, working, terminal]);
+    // Also when the chat is shown again after the terminal, or gets another width: it lost its place.
+  }, [items, working, terminal, panel]);
 
   if (items === null) {
     return <p className="p-8 text-sm text-muted-foreground">This conversation no longer exists.</p>;
@@ -606,7 +612,7 @@ export function ThreadPage() {
       {/* Side by side there is room for both only on a wide window. On a narrow one the changes take its place. */}
       {/* A veil over the sky, so a long conversation reads against something calm. */}
       <div
-        className={`flex h-full min-w-0 flex-1 flex-col bg-background/70 backdrop-blur-md ${changes ? 'max-lg:hidden' : ''}`}
+        className={`flex h-full min-w-0 flex-1 flex-col bg-background/70 backdrop-blur-md ${changes || browsing ? 'max-lg:hidden' : ''}`}
       >
         <header className="border-b bg-background/50">
           <div className="mx-auto flex max-w-3xl items-center gap-3 px-6 py-3 max-sm:flex-wrap max-sm:gap-2 max-sm:px-3 max-sm:py-2">
@@ -679,13 +685,24 @@ export function ThreadPage() {
             {thread?.projectId && (
               <button
                 type="button"
-                onClick={() => setChanges(!changes)}
+                onClick={() => setPanel(changes ? null : 'changes')}
                 aria-pressed={changes}
                 title="What this conversation changed in the repo"
                 className={`flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:text-foreground ${changes ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground'}`}
               >
                 <FileDiff size={12} aria-hidden />
                 Diff
+              </button>
+            )}
+            {hasBrowser && (
+              <button
+                type="button"
+                onClick={() => setPanel(browsing ? null : 'browser')}
+                aria-pressed={browsing}
+                className={`flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:text-foreground ${browsing ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground'}`}
+              >
+                <Globe size={12} aria-hidden />
+                Browser
               </button>
             )}
             {project && (
@@ -832,7 +849,16 @@ export function ThreadPage() {
           remote={!!project?.remote}
           working={working}
           terminal={!!thread.terminal}
-          onClose={() => setChanges(false)}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {browsing && (
+        <BrowserPanel
+          key={threadId}
+          threadId={threadId}
+          setting={thread.network === 'offline' ? 'local' : thread.browser}
+          working={working}
+          onClose={() => setPanel(null)}
         />
       )}
     </div>

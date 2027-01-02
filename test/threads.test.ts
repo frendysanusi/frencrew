@@ -196,6 +196,8 @@ function fakeSandboxes(
     left: boolean;
     print: (text: string) => void;
   }[] = [];
+  // What was done in each view of a browser, and a way to show something in it.
+  const browsers: { done: string[]; over: boolean; send: (data: Buffer) => void }[] = [];
   const attached: { helper: string; workspace: string; name: string; content: string }[] = [];
   const sb = {
     syncLogin: async (home: string, cli: string) => {
@@ -309,6 +311,20 @@ function fakeSandboxes(
           view.left = true;
         },
       };
+    },
+    viewBrowser: async (name: string) => {
+      if (!containers.has(name)) throw new Error('no such container');
+      const stdin = new PassThrough();
+      const output = new PassThrough();
+      const shown = { done: [] as string[], over: false, send: (data: Buffer) => void output.write(data) };
+      createInterface({ input: stdin })
+        .on('line', (line) => shown.done.push(line))
+        .on('close', () => {
+          shown.over = true;
+          output.end();
+        });
+      browsers.push(shown);
+      return { stdin, output, exited: new Promise<number>((r) => output.on('end', () => r(0))) };
     },
     // Answers for the moment it was asked, however long the answer takes.
     terminalRuns: async () => {
@@ -1890,7 +1906,12 @@ describe('threads API', () => {
     // A login renewed during the cut-short turn is handed back before the home goes.
     const home = `test-thread-${id}-home`;
     expect(t.log.filter((entry) => entry === `sync ${home}`)).toHaveLength(2);
-    expect(t.log.slice(-3)).toEqual([`sync ${home}`, `remove ${home}`, `remove test-thread-${id}-work`]);
+    expect(t.log.slice(-4)).toEqual([
+      `sync ${home}`,
+      `remove ${home}`,
+      `remove test-thread-${id}-work`,
+      `remove test-thread-${id}-browser`,
+    ]);
     await new Promise((r) => setTimeout(r, 60));
     expect(t.db.sqlite.prepare('select count(*) as n from events').get()).toEqual({ n: 0 });
   });
@@ -2091,6 +2112,84 @@ describe('threads API', () => {
     } finally {
       await server.close();
     }
+  });
+
+  it('shows the browser of a sandbox, which it starts when there is none', async () => {
+    const t = setup(fakeSandboxes({ browser: true }), undefined, true, { idleMs: 60 });
+    const { id } = await t.create();
+    await t.settled(id);
+    const here = new AbortController().signal;
+    await t.threads.attachBrowser(id, here);
+    expect(t.calls.filter((c) => c.method === 'session/resume')).toHaveLength(0);
+
+    // Looking on does not keep the sandbox.
+    await t.until(() => t.containers.size === 0);
+    const view = await t.threads.attachBrowser(id, here);
+    expect(t.containers.size).toBe(1);
+    expect(t.calls.filter((c) => c.method === 'session/resume')).toHaveLength(1);
+    expect((await t.detail(id)).thread.status).toBe('done');
+    // Using it does.
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      view.used();
+    }
+    expect(t.containers.size).toBe(1);
+    await t.until(() => t.containers.size === 0);
+
+    // Someone who has left by then starts nothing.
+    await expect(t.threads.attachBrowser(id, AbortSignal.abort())).rejects.toThrow();
+    expect(t.containers.size).toBe(0);
+
+    await t.call('DELETE', `/${id}`);
+    expect(t.log).toContain(`remove test-thread-${id}-browser`);
+  });
+
+  it('gives up on a browser that waits for a sandbox when the user stops or leaves', async () => {
+    const t = setup(fakeSandboxes({ browser: true }));
+    const { id } = await t.create();
+    await t.settled(id);
+    const working = [];
+    for (let i = 0; i < 3; i++) working.push((await t.create('HANG')).id);
+    await t.until(() => t.prompts() === 4);
+
+    const stopped = t.threads.attachBrowser(id, new AbortController().signal).catch((e) => e.message);
+    await t.until(async () => (await t.detail(id)).thread.waiting);
+    await t.call('POST', `/${id}/messages`, { text: 'never mind' });
+    await t.call('POST', `/${id}/stop`);
+    expect((await t.settled(id)).thread.waiting).toBe(false);
+    expect(await t.users(id)).toContain('never mind (dropped)');
+    expect(await stopped).toBe('The sandbox is starting.');
+
+    const viewer = new AbortController();
+    const left = t.threads.attachBrowser(id, viewer.signal).catch((e) => e.message);
+    await t.until(async () => (await t.detail(id)).thread.waiting);
+    viewer.abort();
+    await left;
+    expect((await t.detail(id)).thread.waiting).toBe(false);
+    for (const one of working) await t.call('POST', `/${one}/stop`);
+  });
+
+  it('shows no browser where there is none, and starts again a sandbox that came before it', async () => {
+    const t = setup(fakeSandboxes());
+    const { id } = await t.create();
+    await t.settled(id);
+    await expect(t.threads.attachBrowser(id, new AbortController().signal)).rejects.toThrow('has no browser');
+    // It was added in Settings meanwhile. A terminal that is open is left alone.
+    await t.call('POST', `/${id}/terminal`, {});
+    t.opts.browser = true;
+    await expect(t.threads.attachBrowser(id, new AbortController().signal)).rejects.toThrow(
+      'before there was a browser',
+    );
+    await t.call('DELETE', `/${id}/terminal`);
+    await t.threads.attachBrowser(id, new AbortController().signal);
+    expect(t.calls.filter((c) => c.method === 'session/resume')).toHaveLength(1);
+
+    const body = { text: 'hi', model: 'haiku', approvals: 'full', browser: 'off' };
+    const off = (await (await t.call('POST', '', body)).json()) as { id: string };
+    await t.settled(off.id);
+    await expect(t.threads.attachBrowser(off.id, new AbortController().signal)).rejects.toThrow(
+      'has no browser',
+    );
   });
 
   it('runs a Codex conversation through its own adapter, always with full access', async () => {

@@ -118,7 +118,8 @@ export class ThreadError extends Error {
 }
 
 type Row = typeof threads.$inferSelect;
-type Terminal = { viewers: number; timer?: NodeJS.Timeout; ready?: Promise<void> };
+// `browser`: its sandbox was started with one.
+type Terminal = { viewers: number; timer?: NodeJS.Timeout; ready?: Promise<void>; browser?: boolean };
 type UserItem = Extract<TimelineItem, { kind: 'user' }>;
 // An uploaded file, waiting on disk for the turn of the message it belongs to.
 type Staged = { name: string; path: string; size: number };
@@ -144,6 +145,8 @@ type Live = {
   login: number;
   proxy?: string;
   harness: Harness;
+  // Its sandbox was started with a browser.
+  browser: boolean;
   model?: string;
   effort?: string | null;
 };
@@ -272,7 +275,12 @@ export function createThreads({
 
   const names = (id: string) => {
     const container = `${prefix}-thread-${id}`;
-    return { container, home: `${container}-home`, work: `${container}-work` };
+    return {
+      container,
+      home: `${container}-home`,
+      work: `${container}-work`,
+      browser: `${container}-browser`,
+    };
   };
   const find = (id: string) =>
     ID.test(id) ? db.select().from(threads).where(eq(threads.id, id)).get() : undefined;
@@ -795,7 +803,7 @@ export function createThreads({
       update(row.id, { sessionId });
     }
     remember(started, harness);
-    const live: Live = { acp, sessionId, login, proxy, harness };
+    const live: Live = { acp, sessionId, login, proxy, harness, browser };
     await tune(live, row);
     alive();
     sessions.set(row.id, live);
@@ -970,6 +978,7 @@ export function createThreads({
   function rest(id: string) {
     if (!holders.has(id)) return;
     holders.set(id, Date.now());
+    clearTimeout(idleTimers.get(id));
     const timer = setTimeout(() => enqueue(id, () => retireIfIdle(id)), idleMs);
     timer.unref();
     idleTimers.set(id, timer);
@@ -1436,6 +1445,7 @@ export function createThreads({
         const claude = ['claude', '--resume', row.sessionId as string];
         claude.push('--permission-mode', MODE[row.approvals], '--model', row.model);
         if (row.effort) claude.push('--effort', row.effort);
+        terminal.browser = browser;
         if (browser) claude.push('--mcp-config', JSON.stringify({ mcpServers: { browser: BROWSER } }));
         await sb.startTerminal(container, claude, size);
         if (closed()) throw new Stopped();
@@ -1504,9 +1514,49 @@ export function createThreads({
     return { stream: view.stream, resize: view.resize, detach };
   }
 
+  // Shows the thread's browser to the user, starting its sandbox if it is not running. Looking on
+  // does not keep an idle sandbox, but using the browser does: `used` says that it was.
+  async function attachBrowser(id: string, viewer: AbortSignal) {
+    const row = need(id);
+    if (row.browser === 'off' || !sb.hasBrowser()) {
+      throw new ThreadError(404, 'This conversation has no browser.');
+    }
+    const runs = () => terminals.has(id) || !!sessions.get(id)?.browser;
+    await terminals.get(id)?.ready;
+    if (terminals.get(id)?.browser === false) {
+      throw new ThreadError(404, 'The terminal was opened before there was a browser.');
+    }
+    if (!runs()) {
+      // Its turn is starting the sandbox.
+      if (busy(id)) throw new ThreadError(409, 'The sandbox is starting.');
+      let failure: unknown;
+      // Stop ends this too, or the turns queued behind it would wait for a sandbox all the same.
+      const stops = stopCount(id);
+      const left = () => viewer.aborted || stopCount(id) !== stops;
+      const wake = () => waiting.get(id)?.();
+      viewer.addEventListener('abort', wake);
+      await enqueue(id, async () => {
+        if (left() || gone(id) || runs()) return;
+        try {
+          // One from before the browser was added has none.
+          if (sessions.has(id)) await retire(id);
+          await open(row, left);
+        } catch (error) {
+          if (!(error instanceof Stopped)) failure = error;
+        }
+        if (!inUse(id)) rest(id);
+      });
+      viewer.removeEventListener('abort', wake);
+      if (failure) throw failure;
+      if (!runs()) throw new ThreadError(409, 'The sandbox is starting.');
+    }
+    const view = await sb.viewBrowser(names(id).container);
+    return { ...view, used: () => void (!inUse(id) && rest(id)) };
+  }
+
   async function remove(id: string) {
     const row = need(id);
-    const { container, home, work } = names(id);
+    const { container, home, work, browser } = names(id);
     deleted.add(id);
     clearTimeout(terminals.get(id)?.timer);
     terminals.delete(id);
@@ -1524,6 +1574,7 @@ export function createThreads({
       reads.delete(id);
       await sb.removeVolume(home);
       await sb.removeVolume(work);
+      await sb.removeVolume(browser);
       db.delete(threads).where(eq(threads.id, id)).run();
       unshare(row);
       for (const map of [chains, pending, generation, asks]) map.delete(id);
@@ -1803,6 +1854,7 @@ export function createThreads({
     openTerminal,
     closeTerminal,
     attachTerminal,
+    attachBrowser,
     remove,
     loginChanged,
     start,

@@ -73,7 +73,7 @@ export const PRESETS: readonly Tool[] = [
     about: 'Lets agents open and check web pages',
     bins: ['browser'],
     // Only its own user can run it, so an agent's browser is always the one with the limits.
-    run: `${apt('chromium fonts-liberation fonts-noto-cjk fonts-noto-color-emoji')} && npm install -g @playwright/mcp@${PLAYWRIGHT_MCP} && npm cache clean --force && useradd --uid 1002 --no-create-home browser && chgrp -R browser /usr/lib/chromium && chmod 750 /usr/lib/chromium`,
+    run: `${apt('chromium fonts-liberation fonts-noto-cjk fonts-noto-color-emoji')} && npm install -g @playwright/mcp@${PLAYWRIGHT_MCP} && npm cache clean --force && useradd --uid 1002 --no-create-home browser && install -d -o browser /profile && chgrp -R browser /usr/lib/chromium && chmod 750 /usr/lib/chromium`,
   },
 ];
 

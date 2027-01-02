@@ -2,14 +2,16 @@
 // something first connects, so a conversation that never uses it pays next to nothing.
 // Usage: browser.mjs <port>
 import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import net from 'node:net';
 
 const port = Number(process.argv[2]);
 const inner = port + 1;
-const PROFILE = '/tmp/profile';
+// Kept with the conversation, so it stays signed in where the user signed in.
+const PROFILE = '/profile';
 const START_MS = 20_000;
 let chromium;
+let ending = false;
 
 function ensure() {
   if (chromium) return;
@@ -25,15 +27,20 @@ function ensure() {
       `--user-data-dir=${PROFILE}`,
       '--window-size=1280,800',
       '--no-first-run',
+      // The pages that were open, and sign-ins that last until the browser is closed.
+      '--restore-last-session',
+      // Without an earlier session it would open its maker's start page, on the internet.
+      ...(existsSync('/profile/Default/Sessions') ? [] : ['about:blank']),
+      '--disk-cache-size=50000000',
       '--disable-background-networking',
       '--disable-component-update',
       '--disable-sync',
-      'about:blank',
     ],
     { stdio: 'ignore' },
   );
   const over = () => {
     chromium = undefined;
+    if (ending) process.exit();
   };
   chromium.on('exit', over).on('error', over);
 }
@@ -59,3 +66,17 @@ const server = net.createServer((client) => {
   connect();
 });
 server.listen(port, '127.0.0.1');
+
+// Closed this way, Chromium writes down what it has yet to, like a sign-in of a moment ago. Ended by
+// a signal it does not.
+process.on('SIGTERM', async () => {
+  ending = true;
+  if (!chromium) process.exit();
+  try {
+    const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${inner}/json/version`)).json();
+    const ws = new WebSocket(webSocketDebuggerUrl);
+    ws.onopen = () => ws.send('{"id":1,"method":"Browser.close"}');
+  } catch {
+    process.exit();
+  }
+});
