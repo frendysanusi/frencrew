@@ -79,7 +79,9 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 | Network | Open (LAN and host blocked) · Offline | Open |
 | Approvals | Ask first (Claude only) · Auto (Claude only) · Full access | Auto (Claude), Full access (Codex) |
 
-Threads never see each other's files or sessions.
+Threads never see each other's files. They see each other's conversation only inside one project, as read-only transcripts; automation runs and Assistant threads see none and show none.
+
+**Shared transcripts:** the threads of a project each find the others in `/conversations`, one Markdown file per thread: your messages, the agent's answers and one line per tool call. A turn starts by naming the ones that changed since the last. Always on, and no AI summary.
 
 **Automations**
 14. An automation is a message plus a model, its settings, days and a time. Each run is a new thread.
@@ -124,7 +126,7 @@ Threads never see each other's files or sessions.
 - Every AI call runs in a sandbox. There is no "run on host" option: it wouldn't save memory and it would break isolation.
 - A project is cloned into the sandbox, never mounted. A mounted repo would let an agent's mistake delete work you have not committed, read files git ignores (`.env`), and write git hooks or config that later run on the host. Instructions to the agent lower the odds of that and cannot rule it out; a copy can.
 - One container per thread. It stops after 10 minutes idle. At most 3 run at once: a new one takes the place of an idle one, and waits only when all 3 are working.
-- Only these are mounted: the thread's workspace, the thread's CLI session data, the CLI login file and the skills (read-only). Never your home folder, `~/.ssh`, the Docker socket or other workspaces.
+- Only these are mounted: the thread's workspace, the thread's CLI session data, the CLI login file, the skills (read-only) and, in a project, the transcripts of that project's threads (read-only). Never your home folder, `~/.ssh`, the Docker socket or other workspaces.
 - Runs as a non-root user. A sandbox may use up to half of Docker's memory and CPUs (at least 2 GB and 2 CPUs) and 4096 processes, so builds and test runs behave as they do outside it.
 - The image starts with git, Node with npm and yarn, ripgrep, curl and the GitHub CLI. Everything else is a tool you add in Settings: Python, a C toolchain, jq, zip, pnpm, uv, mise, or any language mise installs (`go`, `rust@1.83`, `java@21`). It is installed into the image, for every conversation. Nothing can be installed system-wide at run time; with mise or uv added, an agent can still install a version for itself, into its own home folder.
 - Every added tool is a layer of its own. Settings shows what the image weighs, what each part of it weighs (the parts add up to the total), and how often agents ran each tool, and uninstalls a tool by rebuilding the image without it.

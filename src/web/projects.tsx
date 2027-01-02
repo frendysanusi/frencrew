@@ -156,7 +156,11 @@ export function ProjectPage() {
     <NewThread key={project.id} project={project}>
       {mine.length > 0 && (
         <section className="mt-4">
-          <h2 className="mb-2 text-sm font-medium">Conversations in this project</h2>
+          <h2 className="text-sm font-medium">Conversations in this project</h2>
+          <p className="mb-2 text-xs text-muted-foreground">
+            They can read each other's transcripts, so one can build on what another found. Runs of an
+            automation are left out.
+          </p>
           <ul className="grid gap-2 sm:grid-cols-2">
             {mine.map((thread) => (
               <li key={thread.id}>

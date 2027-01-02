@@ -268,6 +268,8 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
     access: Access = {},
     // The user's own skills for this sandbox, each a folder on this computer.
     skills: { name: string; path: string }[] = [],
+    // The folder with the transcripts of its project's conversations, which it may only read.
+    conversations?: string,
   ) {
     await ensureNetwork(access.offline ? offline : network);
     const binds = [`${volumes.home}:/home/agent`, `${SKILLS_DIR}:/skills:ro`];
@@ -286,12 +288,10 @@ export function createSandboxes(prefix: string, docker = new Docker(), versionsF
         ...LOCKED,
         Binds: binds,
         // Unlike a bind written as text, this makes no folder where one is missing, and takes any path.
-        Mounts: skills.map((skill) => ({
-          Type: 'bind' as const,
-          Source: skill.path,
-          Target: `/skills-user/${skill.name}`,
-          ReadOnly: true,
-        })),
+        Mounts: [
+          ...skills.map((skill) => ({ Source: skill.path, Target: `/skills-user/${skill.name}` })),
+          ...(conversations ? [{ Source: conversations, Target: '/conversations' }] : []),
+        ].map((mount) => ({ Type: 'bind' as const, ReadOnly: true, ...mount })),
         NetworkMode: access.offline ? offline : network,
         Tmpfs: { '/tmp': 'rw,exec,nosuid,size=512m' },
         ...(await limits()),
