@@ -24,6 +24,7 @@ const thread = (values: Partial<Thread> = {}): Thread => ({
   unread: false,
   waiting: false,
   terminal: false,
+  activity: null,
   updatedAt: Date.UTC(2027, 0, 1, 10),
   ...values,
 });

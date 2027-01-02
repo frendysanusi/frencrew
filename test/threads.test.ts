@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough, Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { connectAcp } from '../src/server/acp.ts';
 import { COOKIE } from '../src/server/auth.ts';
@@ -64,6 +64,26 @@ const CODEX_SESSION = {
     ],
   },
 };
+
+// What the real adapters answer `/usage` and `/status` with, shortened, with a made-up account.
+const CLAUDE_USAGE = `## Usage
+
+### Limits
+
+**5-hour limit** — **2%** · Resets Jan 1, 1:30 PM UTC
+
+\`█░░░░░░░░░░░░░░░░░░░\`
+
+**Weekly · all models** — **85%** · Resets Jan 5, 1:00 AM UTC
+
+---
+
+### This session
+`;
+const CODEX_STATUS = `**Model:** gpt-6-luna[medium]  
+**Account:** ChatGPT free (person@example.com)  
+**Context window:** data not available yet  
+**codex 1d limit:** 100% left (resets 08:56 on Jan 2)`;
 
 // What the real adapter sent for a shell command and for two questions, shortened.
 const PERMISSION = {
@@ -126,6 +146,8 @@ function fakeSandboxes(
     refuseMode?: boolean;
     proxy?: string;
     syncMs?: number;
+    // A home whose login cannot be copied from the second time on, which is the copy back.
+    noCopyBack?: string;
     stuck?: string;
     slowSeed?: boolean;
     slowAttach?: boolean;
@@ -176,6 +198,7 @@ function fakeSandboxes(
   const sb = {
     syncLogin: async (home: string, cli: string) => {
       if (opts.syncMs) await delay(opts.syncMs);
+      if (opts.noCopyBack === home && volumes.has(home)) throw new Error('copying the login failed');
       log.push(`sync ${home}`);
       logins.add(`${home.replace(/^test-(thread-)?/, '').replace(/[0-9a-f-]{36}/, 'thread')} ${cli}`);
       volumes.add(home);
@@ -351,10 +374,25 @@ function fakeSandboxes(
         if (method === 'session/set_mode' && opts.refuseMode) return say({ id, error: { code: -32603 } });
         if (method !== 'session/prompt') return say({ id, result: {} });
         const text = JSON.stringify(params.prompt);
+        // Each CLI answers its own usage command by itself, in pieces.
+        if (text.includes('/usage') || text.includes('/status')) {
+          const said = codex ? CODEX_STATUS : CLAUDE_USAGE;
+          for (const part of [said.slice(0, 50), said.slice(50)]) {
+            say({
+              method: 'session/update',
+              params: {
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } },
+              },
+            });
+          }
+          return say({ id, result: { stopReason: 'end_turn' } });
+        }
         if (text.includes('ASK') || text.includes('QUESTION')) {
           hanging = id;
           asking = true;
           say(text.includes('ASK') ? PERMISSION : FORM);
+          // Both: a second request while the first is still open.
+          if (text.includes('ASK') && text.includes('QUESTION')) say({ ...FORM, id: 1 });
           if (!text.includes('WITHDRAW')) return;
           await delay(20);
           asking = false;
@@ -398,7 +436,7 @@ function setup(
   fake = fakeSandboxes(),
   db = openDb(mkdtempSync(join(tmpdir(), 'frencrew-threads-'))),
   signedIn = true,
-  times: { idleMs?: number; stopMs?: number; uploadMs?: number; shareMs?: number } = {},
+  times: { idleMs?: number; stopMs?: number; uploadMs?: number; shareMs?: number; usageWaitMs?: number } = {},
   codex = false,
 ) {
   const sent: ServerMessage[] = [];
@@ -752,6 +790,9 @@ describe('threads API', () => {
     expect(reported('REPORT:')).toEqual({ nothing: false, marked: false, report: '' });
     expect(reported('## Summary\nAll fine.\nREPORT:').report).toBe('Summary');
     expect(reported(`REPORT: ${'x'.repeat(400)}`).report).toHaveLength(300);
+    // Only what opens a heading, a quote or a list is taken off the start.
+    expect(reported('-5% against last year\nREPORT:').report).toBe('-5% against last year');
+    expect(reported('- **Two** links are broken\nREPORT:').report).toBe('Two links are broken');
   });
 
   it('queues a message sent while Claude works, and runs it after the turn', async () => {
@@ -830,6 +871,74 @@ describe('threads API', () => {
     expect(t.replies).toEqual([{ outcome: { outcome: 'selected', optionId: 'reject' } }]);
     expect(items.filter((i) => i.kind === 'request')).toMatchObject([{ id: card.id, answer: 'Denied' }]);
     expect((await t.call('POST', `/${id}/requests/${card.id}`, { optionId: 'reject' })).status).toBe(404);
+  });
+
+  it('says on each card what the conversation last did', async () => {
+    const t = setup();
+    const does = (id: string) => t.threads.list().find((thread) => thread.id === id)?.activity;
+    const told = (id: string) => t.sent.findLast((m) => m.type === 'thread' && m.thread.id === id);
+
+    // Done: how the answer starts, without its Markdown.
+    const done = (await t.create('Write hi\nto a file')).id;
+    await t.call('POST', `/${done}/messages`, { text: 'And again' });
+    await t.settled(done);
+    expect(does(done)).toBe('/workspace/a.txt now contains hi, and cat confirmed it.');
+    expect(told(done)).toMatchObject({ thread: { status: 'done', activity: does(done) } });
+    // Working: each message in turn, the queued one only once it was sent.
+    const worked = t.sent.flatMap((m) =>
+      m.type === 'thread' && m.thread.id === done && m.thread.status === 'working' ? [m.thread.activity] : [],
+    );
+    expect([...new Set(worked)]).toEqual([null, 'Write hi', 'And again']);
+
+    const working = (await t.create(`HANG ${'x'.repeat(300)}`)).id;
+    await t.call('POST', `/${working}/messages`, { text: 'waits its turn' });
+    expect(does(working)).toBe(`HANG ${'x'.repeat(195)}`);
+    expect(told(working)).toMatchObject({ thread: { activity: does(working) } });
+    await t.call('POST', `/${working}/stop`);
+    await t.settled(working);
+    expect(does(working)).toBeNull();
+    // A turn that was stopped before it answered does not show the answer of the turn before.
+    await t.call('POST', `/${done}/messages`, { text: 'HANG' });
+    await t.until(() => does(done) === 'HANG');
+    await t.call('POST', `/${done}/stop`);
+    await t.settled(done);
+    expect(does(done)).toBeNull();
+
+    // Needs you: what it asks leave for, or its first question.
+    const leave = (await t.create('ASK', 'ask')).id;
+    const card = await t.card(leave);
+    expect(does(leave)).toBe('touch /workspace/c.txt');
+    expect(told(leave)).toMatchObject({ thread: { status: 'needs_you', activity: does(leave) } });
+    await t.call('POST', `/${leave}/requests/${card.id}`, { optionId: 'reject' });
+    await t.settled(leave);
+    const question = (await t.create('QUESTION')).id;
+    await t.card(question);
+    expect(does(question)).toBe('Which color?');
+    // Two at once: when the newer one closes, the card is told what the other asks.
+    const both = (await t.create('ASK and QUESTION', 'ask')).id;
+    await t.until(() => does(both) === 'Which color?');
+    const form = (await t.detail(both)).items.findLast((i) => i.kind === 'request');
+    await t.call('POST', `/${both}/requests/${form?.id}`, {});
+    await t.settled(both);
+    const waited = t.sent.flatMap((m) =>
+      m.type === 'thread' && m.thread.id === both && m.thread.status === 'needs_you'
+        ? [m.thread.activity]
+        : [],
+    );
+    expect(waited.at(-1)).toBe('touch /workspace/c.txt');
+    await t.call('POST', `/${question}/stop`);
+    await t.settled(question);
+
+    // Failed: the error, and not a notice that came after it.
+    const broken = setup(fakeSandboxes({ noModels: 'claude-agent-acp' }));
+    const failed = (await broken.create()).id;
+    await broken.settled(failed);
+    const switched = await broken.call('PATCH', `/${failed}`, { model: 'sonnet' });
+    expect(await switched.json()).toMatchObject({
+      status: 'failed',
+      activity: 'Claude returned an error (code -32603).',
+    });
+    expect((await broken.detail(failed)).items.at(-1)).toMatchObject({ text: 'Switched to sonnet.' });
   });
 
   it('starts in Auto when no access mode is picked', async () => {
@@ -2015,6 +2124,124 @@ describe('threads API', () => {
     expect([left.models, left.codex.models.length]).toEqual([[], 2]);
     const none = setup(fakeSandboxes({ noModels: 'claude-agent-acp' }));
     expect((await none.call('GET', '/options')).status).toBe(500);
+  });
+
+  it("reads each signed-in CLI's limits from the CLI itself, and keeps them for a while", async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const t = setup(fakeSandboxes(), undefined, true, {}, true);
+    const asked = () =>
+      t.calls
+        .filter((c) => c.method === 'session/prompt')
+        .map((c) => (c.params.prompt as { text: string }[])[0]?.text)
+        .sort();
+    // Two at once start one sandbox per CLI.
+    const [first, second] = await Promise.all([t.call('GET', '/usage'), t.call('GET', '/usage')]);
+    const text = await first.text();
+    const usage = JSON.parse(text);
+    expect(usage.claude.limits).toMatchObject([
+      { label: '5-hour limit', used: 2 },
+      { label: 'Weekly · all models', used: 85 },
+    ]);
+    expect(usage.claude.limits[0].resetsAt).toBeTypeOf('number');
+    expect(usage.codex.limits).toMatchObject([{ label: '1d limit', used: 0 }]);
+    expect(await second.json()).toEqual(usage);
+    expect(asked()).toEqual(['/status', '/usage']);
+    // The account Codex names stays on the server, out of its log too.
+    expect(text + JSON.stringify(logged.mock.calls)).not.toMatch(/person|example\.com/);
+    expect([...t.logins].sort()).toEqual(['usage-claude-home claude', 'usage-codex-home codex']);
+    // Each login is handed back before its sandbox's home goes.
+    expect(t.log.filter((entry) => entry.includes('usage-claude'))).toEqual([
+      'sync test-usage-claude-home',
+      'sync test-usage-claude-home',
+      'remove test-usage-claude-home',
+    ]);
+    expect([...t.containers, ...t.volumes]).toEqual([]);
+
+    expect(await (await t.call('GET', '/usage')).json()).toEqual(usage);
+    expect(asked()).toHaveLength(2);
+    const fresh = await (await t.call('GET', '/usage?fresh=1')).json();
+    expect(asked()).toHaveLength(4);
+    expect(fresh.claude.at).toBeGreaterThanOrEqual(usage.claude.at);
+    // Another account may have signed in.
+    t.threads.loginChanged();
+    await t.call('GET', '/usage');
+    expect(asked()).toHaveLength(6);
+
+    const claudeOnly = setup();
+    expect(Object.keys(await (await claudeOnly.call('GET', '/usage')).json())).toEqual(['claude']);
+    const signedOut = setup(fakeSandboxes(), undefined, false);
+    expect(await (await signedOut.call('GET', '/usage')).json()).toEqual({});
+    expect(signedOut.calls).toEqual([]);
+    logged.mockRestore();
+  });
+
+  it('reads the limits while every place for a conversation is taken', async () => {
+    const t = setup();
+    for (let i = 0; i < 3; i++) await t.create('HANG');
+    await t.until(() => t.prompts() === 3);
+    expect((await (await t.call('GET', '/usage')).json()).claude.limits).toHaveLength(2);
+    expect([...t.containers].filter((name) => name.includes('usage'))).toEqual([]);
+    expect(t.containers.size).toBe(3);
+  });
+
+  it('says why a CLI did not report its limits, and still hands its login back', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const broken = setup(fakeSandboxes({ noModels: 'claude-agent-acp' }), undefined, true, {}, true);
+    const usage = await (await broken.call('GET', '/usage')).json();
+    expect(usage.claude).toEqual({
+      limits: [],
+      at: expect.any(Number),
+      error: 'Claude returned an error (code -32603).',
+    });
+    // The other CLI's limits still show.
+    expect(usage.codex.limits).toHaveLength(1);
+    expect(broken.log.filter((entry) => entry.includes('usage-claude'))).toEqual([
+      'sync test-usage-claude-home',
+      'sync test-usage-claude-home',
+      'remove test-usage-claude-home',
+    ]);
+    expect([...broken.containers, ...broken.volumes]).toEqual([]);
+    // What went wrong is kept as long as an answer would be.
+    const news = () => broken.calls.filter((c) => c.method === 'session/new').length;
+    const before = news();
+    expect((await (await broken.call('GET', '/usage')).json()).claude).toEqual(usage.claude);
+    expect(news()).toBe(before);
+
+    // A CLI that never answers is given up on, and its sandbox removed.
+    const silent = setup(fakeSandboxes({ hangOn: 'session/prompt' }), undefined, true, { usageWaitMs: 30 });
+    expect((await (await silent.call('GET', '/usage')).json()).claude).toMatchObject({
+      limits: [],
+      error: 'Claude took too long to answer.',
+    });
+    expect(silent.log.slice(-2)).toEqual(['sync test-usage-claude-home', 'remove test-usage-claude-home']);
+    expect([...silent.containers, ...silent.volumes]).toEqual([]);
+
+    // Given up on while its sandbox was still being set up: none is made afterwards.
+    const slow = setup(fakeSandboxes({ syncMs: 60 }), undefined, true, { usageWaitMs: 30 });
+    expect((await (await slow.call('GET', '/usage')).json()).claude.error).toBe(
+      'Claude took too long to answer.',
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    expect(slow.calls).toEqual([]);
+    expect([...slow.containers, ...slow.volumes]).toEqual([]);
+
+    // A login that could not be copied back stays in its volume: the CLI may have renewed it.
+    const kept = setup(fakeSandboxes({ noCopyBack: 'test-usage-claude-home' }));
+    expect((await (await kept.call('GET', '/usage')).json()).claude.limits).toHaveLength(2);
+    expect([...kept.volumes]).toEqual(['test-usage-claude-home']);
+    logged.mockRestore();
+  });
+
+  it('reads the limits again when another account signs in while they are read', async () => {
+    const t = setup(fakeSandboxes({ syncMs: 20 }));
+    const reading = t.call('GET', '/usage');
+    await new Promise((r) => setTimeout(r, 5));
+    t.threads.loginChanged();
+    expect((await (await reading).json()).claude.limits).toHaveLength(2);
+    // The answer is of a reading that started after the change, and so is what is kept.
+    expect(t.calls.filter((c) => c.method === 'session/prompt')).toHaveLength(2);
+    await t.call('GET', '/usage');
+    expect(t.calls.filter((c) => c.method === 'session/prompt')).toHaveLength(2);
   });
 
   it('refuses bad input, unknown threads and a signed-out Claude', async () => {

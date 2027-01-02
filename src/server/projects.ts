@@ -116,6 +116,15 @@ export function remoteOf(typed: string) {
 }
 
 const GITHUB = 'github.com';
+
+// The repo on GitHub that a git address names, as `owner/name` in lowercase.
+export function gitHubRepo(address: string) {
+  const page = (remoteOf(address)?.page ?? '').toLowerCase();
+  const at = `https://${GITHUB}/`;
+  // The last two parts of the path: an ssh address may have a port before them.
+  return page.startsWith(at) ? page.slice(at.length).split('/').slice(-2).join('/') : null;
+}
+
 // Answers git's question for a password with the token in the environment.
 const HELPER = '!f() { echo username=x-access-token; echo "password=$FRENCREW_GITHUB_TOKEN"; }; f';
 const CLONE_MS = 15 * 60_000;
@@ -340,6 +349,32 @@ export function createProjects(
     throw new ProjectError(409, 'The repo could not be read. Check that the folder still exists.');
   }
 
+  // Where each repo on GitHub is among the projects: the project, and the repo's place in its
+  // folder. A repo in a folder of the user's is known by its `origin`.
+  async function onGitHub() {
+    const origins = await Promise.all(
+      list().map(async ({ id, remote }) => {
+        if (remote) return [{ projectId: id, dir: '', origin: remote }];
+        const places = await dirs(id).catch(() => []);
+        return Promise.all(
+          places.map(async (dir) => ({
+            projectId: id,
+            dir,
+            origin: await repo(id, dir)
+              .then((path) => git(path, 'remote', 'get-url', 'origin'))
+              .catch(() => ''),
+          })),
+        );
+      }),
+    );
+    const found = new Map<string, { projectId: string; dir: string }>();
+    for (const { origin, ...place } of origins.flat()) {
+      const name = gitHubRepo(origin);
+      if (name && !found.has(name)) found.set(name, place);
+    }
+    return found;
+  }
+
   // Every repo of the project with its branches. One that cannot be read is left out.
   async function repos(id: string): Promise<ProjectRepo[]> {
     await fetch(id);
@@ -535,6 +570,7 @@ export function createProjects(
     clone,
     publish,
     remove,
+    onGitHub,
     branches,
     repos,
     source,
