@@ -58,6 +58,30 @@ export type ImageSize = {
 // The GitHub plugin. `connected`: frencrew has a GitHub sign-in of its own.
 export type GitHubStatus = { connected: boolean; signingIn?: 'waiting' | 'done' | 'failed' };
 
+// A pull request that asks for your review, or an issue assigned to you. `repo`: `owner/name`.
+// `projectId` and `dir`: the project whose repo that is, and the repo's place in its folder.
+export type GitHubItem = {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  body: string;
+  author: string;
+  updatedAt: number;
+  // Of a pull request. `fork`: its branch is in another repo.
+  pull?: { branch: string; draft: boolean; fork: boolean };
+  projectId?: string;
+  dir?: string;
+};
+
+// `totals`: how many GitHub has of each, which can be more than are listed.
+export type GitHubWaiting = {
+  connected: boolean;
+  pulls: GitHubItem[];
+  issues: GitHubItem[];
+  totals: { pulls: number; issues: number };
+};
+
 export type Thread = {
   // Which CLI runs the conversation.
   harness: Cli;
@@ -86,6 +110,9 @@ export type Thread = {
   waiting: boolean;
   // The terminal drives the session: chat is paused until it is closed.
   terminal: boolean;
+  // What it last did, in one line: what it asks, the message it works on, how its answer starts,
+  // or why it failed.
+  activity: string | null;
   updatedAt: number;
 };
 

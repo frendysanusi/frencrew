@@ -38,7 +38,9 @@ Status: draft v0.6 · 2026-11-14 · Stack: [TECH-STACK.md](TECH-STACK.md)
 └──────────────┴──────────────────────────────────────┴────────────────┘
 ```
 
-- **Sidebar:** Inbox, Projects, Assistant, Automations, Settings. Each thread shows its status (Working, Needs you, Done, Failed) and whether it's unread.
+- **Sidebar:** Inbox, Board, Projects, Assistant, Automations, Settings. Each thread shows its status (Working, Needs you, Done, Failed) and whether it's unread.
+- **Home:** start a conversation, and answer what the waiting ones ask (a question or an approval) without opening them.
+- **Board:** every thread in a column per status, with a filter by project. Read-only: a thread's status is the agent's doing.
 - **Thread:** messages, collapsible tool cards and approval cards.
 - **Composer:** model picker (grouped Claude / OpenAI / Free), reasoning level, access mode.
 - **View switch:** Chat or Terminal (the real CLI).
@@ -100,8 +102,11 @@ Threads never see each other's files or sessions.
 23. Only one side drives a session at a time. Switching waits until the agent is idle.
 24. While the terminal is open, frencrew pauses tracking for that thread. The chat shows a "Terminal session" marker, and the Diff still shows every change.
 
+**GitHub in the Inbox**
+25. With the GitHub plugin, the Inbox also lists the open pull requests that ask for your review and the open issues assigned to you, read at most every two minutes. **Start a conversation** opens the form of the project whose repo it is, with the message written and a pull request's branch picked. Nothing is sent until you send it.
+
 **Plan usage**
-25. The sidebar shows how much of your Claude and ChatGPT plans is left: per CLI the limit closest to running out, and on a click every limit with when it resets. Each CLI reports it itself, with no model turn ([S9](SPIKES.md#s9-plan-usage)).
+26. The sidebar shows how much of your Claude and ChatGPT plans is left: per CLI the limit closest to running out, and on a click every limit with when it resets. Each CLI reports it itself, with no model turn ([S9](SPIKES.md#s9-plan-usage)).
 
 ## Rules
 
@@ -127,7 +132,7 @@ Threads never see each other's files or sessions.
 **Credentials**
 - Claude and ChatGPT logins: you sign in through the official CLI, run inside a sandbox. The login is stored in a private Docker volume, and frencrew never reads it.
 - Free-provider API keys: kept in `~/.frencrew/secrets` (`chmod 600`) and passed only to the process that needs them.
-- GitHub (a plugin, optional): you sign in through GitHub's own CLI, run inside a sandbox, and the login is stored in a Docker volume of its own that no conversation's sandbox is given. frencrew reads its token only to hand it to git on the host for one clone, fetch or push, and keeps it in memory. Without the plugin, git on the host signs in as it does for you.
+- GitHub (a plugin, optional): you sign in through GitHub's own CLI, run inside a sandbox, and the login is stored in a Docker volume of its own that no conversation's sandbox is given. frencrew reads its token only to hand it to git on the host for one clone, fetch or push, and to ask GitHub from the host which pull requests and issues wait for you, and keeps it in memory. Without the plugin, git on the host signs in as it does for you.
 - Never stored in the database, logs or browser.
 
 **Performance (same as the bare CLI)**
@@ -148,7 +153,7 @@ Threads never see each other's files or sessions.
 | M2 | Codex, Diff, Bring to my repo |
 | M3 | Automations, Inbox, notifications |
 | M4 | Free models |
-| Later | macOS (Colima) testing, local Ollama models, plain-chat mode for free models (only if S4 fails), a runner container without credentials, phone access, Kanban view, Best-of-N, OS keychain |
+| Later | macOS (Colima) testing, local Ollama models, plain-chat mode for free models (only if S4 fails), a runner container without credentials, phone access, Best-of-N, OS keychain |
 
 ## Spikes
 

@@ -2,14 +2,17 @@ import { Link } from '@tanstack/react-router';
 import { ArrowRight, Check } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Thread } from '../shared/types.ts';
-import { useStore } from './client.ts';
+import { openRequests, useStore } from './client.ts';
 import { ago, BrandMark, listed } from './sidebar.tsx';
 import { useSignInStatus } from './signin.tsx';
 import { NewThread, threadLink } from './thread.tsx';
+import { Timeline } from './timeline.tsx';
 
 const greeting = (hour: number) =>
   hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 const STATUS = { working: 'Working', needs_you: 'Needs you', done: 'Done', failed: 'Failed' };
+// What comes before a card's last line, so it reads as what the conversation does.
+const DOES = { working: 'Working on: ', needs_you: 'Asks: ', done: '', failed: '' };
 
 // Where frencrew opens: a place to start a conversation, and what is waiting.
 export function HomePage() {
@@ -79,8 +82,9 @@ export function HomePage() {
           <h2 className="mb-2 text-sm font-medium">Waiting for you</h2>
           <ul className="flex flex-col gap-2">
             {waiting.map((thread) => (
-              <li key={thread.id}>
+              <li key={thread.id} className="flex flex-col gap-2">
                 <ThreadCard thread={thread} where={where(thread)} now={now} urgent />
+                <Asked thread={thread} />
               </li>
             ))}
           </ul>
@@ -113,6 +117,25 @@ export function HomePage() {
   );
 }
 
+// What a waiting conversation asks, answered without opening it. Only its page marks it read.
+function Asked({ thread }: { thread: Thread }) {
+  const items = useStore((s) => s.timelines[thread.id]);
+  const loadThread = useStore((s) => s.loadThread);
+  // A timeline is kept up to date only once it has been read. A read that failed is tried again
+  // when the conversation next changes.
+  const unknown = items === undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: also runs when the conversation changes
+  useEffect(() => {
+    if (unknown) void loadThread(thread.id);
+  }, [thread.id, thread.updatedAt, unknown, loadThread]);
+  if (!openRequests(items ?? []).length) return null;
+  return (
+    <fieldset aria-label={`Asked in ${thread.title}`} className="ml-4 flex min-w-0 flex-col gap-2">
+      <Timeline items={items ?? []} threadId={thread.id} waiting />
+    </fieldset>
+  );
+}
+
 export function ThreadCard(props: { thread: Thread; where: string; now: number; urgent?: boolean }) {
   const { thread } = props;
   return (
@@ -127,6 +150,14 @@ export function ThreadCard(props: { thread: Thread; where: string; now: number; 
         <span className="block truncate text-xs text-muted-foreground">
           {props.where} · {STATUS[thread.status]} · {ago(thread.updatedAt, props.now)}
         </span>
+        {thread.activity && (
+          <span
+            className={`mt-0.5 block truncate text-xs ${thread.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}
+          >
+            {DOES[thread.status]}
+            {thread.activity}
+          </span>
+        )}
       </span>
       <ArrowRight
         size={16}

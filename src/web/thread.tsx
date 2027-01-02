@@ -47,10 +47,12 @@ function Composer(props: {
   autoFocus?: boolean;
   sendLabel?: string;
   placeholder: string;
+  // What the message starts as.
+  text?: string;
   onSend: (text: string, attachments: string[]) => Promise<void>;
   children?: ReactNode;
 }) {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(props.text ?? '');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
@@ -240,6 +242,15 @@ export function NewThread(props: { project?: Project; home?: boolean; children?:
   const [signingIn, setSigningIn] = useState<Cli | null>(null);
   const [branchError, setBranchError] = useState('');
   const [picked, setPicked] = useState(PICKED);
+  // A message written elsewhere for this project, as from the Inbox. Cleared once it is on the
+  // page, so the form is empty the next time.
+  const [draft] = useState(() => {
+    const waiting = useStore.getState().draft;
+    return waiting && waiting.projectId === props.project?.id ? waiting : null;
+  });
+  useEffect(() => {
+    if (draft) useStore.setState({ draft: null });
+  }, [draft]);
 
   // Keyed by the id: the project object is replaced whenever the list is read again.
   const projectId = project?.id;
@@ -257,7 +268,10 @@ export function NewThread(props: { project?: Project; home?: boolean; children?:
         setBranches(
           Object.fromEntries(
             found.flatMap((repo) => {
-              const start = repo.current ?? repo.branches[0];
+              // The draft's branch, when this is its repo and the branch is here.
+              const asked = draft?.dir === repo.dir ? draft.branch : undefined;
+              const start =
+                asked && repo.branches.includes(asked) ? asked : (repo.current ?? repo.branches[0]);
               return start ? [[repo.dir, start]] : [];
             }),
           ),
@@ -268,11 +282,15 @@ export function NewThread(props: { project?: Project; home?: boolean; children?:
     return () => {
       current = false;
     };
-  }, [projectId]);
+  }, [projectId, draft]);
   // A project is one repo, or a folder of them.
   const one = repos?.length === 1 && repos[0]?.dir === '' ? repos[0] : undefined;
   const cloned = (repos ?? []).filter((repo) => branches[repo.dir]);
   const empty = repos !== null && cloned.length === 0;
+  // The branch of the draft's pull request, when the repo here does not have it: the copy would be
+  // of another branch.
+  const here = repos?.find((repo) => repo.dir === (draft?.dir ?? ''));
+  const away = here && !(draft?.branch && here.branches.includes(draft.branch)) ? draft?.pull : undefined;
 
   const { harness, model, effort } = settle(options, picked);
   const who = WHO[harness];
@@ -312,6 +330,12 @@ export function NewThread(props: { project?: Project; home?: boolean; children?:
         </p>
       )}
       {branchError && <p className="text-sm text-destructive">{branchError}</p>}
+      {away && (
+        <p className="text-sm text-destructive">
+          The pull request's branch, {away}, is not in this repo here. Fetch it into the repo first, or {who}{' '}
+          works on the branch picked below and not on the pull request's code.
+        </p>
+      )}
       {empty && (
         <p className="text-sm text-destructive">
           {one ? 'This repo has no' : 'No repo in this folder has a'} branch with a commit yet. Commit
@@ -340,6 +364,7 @@ export function NewThread(props: { project?: Project; home?: boolean; children?:
       <Composer
         placeholder={project ? `What should ${who} do in this repo?` : `Ask ${who} anything`}
         autoFocus
+        text={draft?.text}
         disabled={!options || (!!project && cloned.length === 0)}
         onSend={start}
       >
