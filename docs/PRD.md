@@ -105,11 +105,15 @@ Threads never see each other's files or sessions.
 **GitHub in the Inbox**
 25. With the GitHub plugin, the Inbox also lists the open pull requests that ask for your review and the open issues assigned to you, read at most every two minutes. **Start a conversation** opens the form of the project whose repo it is, with the message written and a pull request's branch picked. Nothing is sent until you send it.
 
+**Plan usage**
+26. The sidebar shows how much of your Claude and ChatGPT plans is left: per CLI the limit closest to running out, and on a click every limit with when it resets. Each CLI reports it itself, with no model turn ([S9](SPIKES.md#s9-plan-usage)).
+
 ## Rules
 
 **Terms of service (never broken)**
 - Only official, unmodified CLIs, reached through their documented interfaces via ACP adapters.
 - frencrew never logs you in and never reads your tokens. You sign in to each CLI yourself.
+- How much of a plan is left comes from the CLI's own usage report (`/usage`, `/status`), asked for over ACP. frencrew reads no token and calls no usage endpoint for it.
 - Claude Code never runs non-Claude models. Free models go through Codex.
 - Customization only through official channels: skills, `CLAUDE.md`, `AGENTS.md`, MCP.
 - Personal, ordinary use. No hosted mode, and automations are capped.

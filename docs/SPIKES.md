@@ -12,6 +12,7 @@ Throwaway checks of the risky parts, run 2026-12-06 on Linux (Docker 29.1.3, 8 C
 | S6 | One `SKILL.md` for both CLIs | **Pass** | — |
 | S7 | Chat ⇄ Terminal handoff | **Pass** | — |
 | S8 | Network hosts and Offline mode | **Fallback** | Offline goes through a hostname-allowlist proxy |
+| S9 | How much of a plan is left, without reading a token | **Pass** | — |
 
 ## S1: Claude via ACP
 - Streams token by token: about 46 chunks per answer, with the same text the CLI wrote, 10 of 10 runs.
@@ -80,3 +81,14 @@ Throwaway checks of the risky parts, run 2026-12-06 on Linux (Docker 29.1.3, 8 C
 - **Offline as built:** one shared proxy container per frencrew instance, and the same root helper as Open mode limits each offline sandbox to the proxy's address, so sandboxes on the internal network can't reach each other or the host.
 - **Open:** iptables rules from the root entrypoint. Before them, the sandbox reached the host's SSH (via the gateway and the LAN address) and another container. After them, all three were blocked and the internet still worked. As `agent`, `iptables -F` fails.
 - DNS goes through `127.0.0.11` on a user-defined network.
+
+## S9: Plan usage
+Run 2027-01-01 in a throwaway sandbox with the hardening flags, on Claude Code 2.1.337, `claude-agent-acp` 0.115.0, Codex 0.172.0 and `codex-acp` 2.13.0.
+
+- Claude: the prompt `/usage` over ACP is answered by the adapter with the plan's limits as text: `**5-hour limit** — **2%** · Resets Jan 1, 1:30 PM UTC`, then weekly and per model. The percentage is what is used. 0 tokens, session ready in 3.1 s, answer in 0.8 s. Sending `/usage` as a prompt is in the Agent SDK docs.
+- Codex: the prompt `/status` is answered with `**codex 1d limit:** 100% left (resets 08:56 on Jan 2)`. The percentage is what is left. No model turn, session ready in 4.6 s, answer in 2.6 s.
+- Codex's answer also holds the account's email. Only the limit lines are read, and the text is never stored, logged or sent to the browser.
+- Times are in the sandbox's clock (UTC) and carry no year.
+- The Claude sandbox renewed the login during the spike, so the copy-back after the probe ([S2](#s2-sharing-the-login)) is required.
+- Rejected: reading the OAuth token and calling the usage endpoint, which breaks "never reads your tokens", and the status line, which only the terminal UI has.
+- As built: one throwaway sandbox per signed-in CLI, with no workspace, outside the three places conversations have. The answer is kept for 5 minutes, and a CLI that has not answered in 30 seconds is given up on.
