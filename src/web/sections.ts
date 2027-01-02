@@ -1,7 +1,7 @@
-import { Clock, FolderGit2, Inbox, type LucideIcon, MessageSquare, Settings } from 'lucide-react';
+import { Clock, FolderGit2, Inbox, Kanban, type LucideIcon, MessageSquare, Settings } from 'lucide-react';
 
 export type Section = {
-  path: '/inbox' | '/projects' | '/assistant' | '/automations' | '/settings';
+  path: '/inbox' | '/board' | '/projects' | '/assistant' | '/automations' | '/settings';
   label: string;
   icon: LucideIcon;
 };
@@ -11,6 +11,11 @@ export const SECTIONS: Section[] = [
     path: '/inbox',
     label: 'Inbox',
     icon: Inbox,
+  },
+  {
+    path: '/board',
+    label: 'Board',
+    icon: Kanban,
   },
   {
     path: '/projects',
